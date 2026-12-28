@@ -1,0 +1,487 @@
+diff -ruN -x jniLibs -x build -x .gradle -x local.properties -x *.png gemma-lab/bonsai2/android/app/build.gradle.kts BonsaiChat/build-out/bench-staging/android/app/build.gradle.kts
+--- gemma-lab/bonsai2/android/app/build.gradle.kts	2026-12-14 11:02:06
++++ BonsaiChat/build-out/bench-staging/android/app/build.gradle.kts	2026-12-28 15:27:12
+@@ -11,8 +11,8 @@
+         applicationId = "io.github.lefevre7.bonsaibench"
+         minSdk = 31
+         targetSdk = 36
+-        versionCode = 5
+-        versionName = "0.1.4"
++        versionCode = 6
++        versionName = "0.2.0"
+         ndk { abiFilters += "arm64-v8a" }
+     }
+ 
+@@ -34,8 +34,8 @@
+     }
+ 
+     packaging {
+-        // liblitert_lm_main.so is an executable (our LiteRT-LM CLI build): it must
+-        // be extracted to disk to run. Models are never put in the APK.
++        // liblitert_lm_advanced_main.so and the llama.cpp tools (lib*_exe.so) are
++        // executables: they must be extracted to disk to run. Models are never put in the APK.
+         jniLibs.useLegacyPackaging = true
+     }
+ }
+diff -ruN -x jniLibs -x build -x .gradle -x local.properties -x *.png gemma-lab/bonsai2/android/app/src/main/assets/bench/copy.txt BonsaiChat/build-out/bench-staging/android/app/src/main/assets/bench/copy.txt
+--- gemma-lab/bonsai2/android/app/src/main/assets/bench/copy.txt	1969-12-31 17:00:00
++++ BonsaiChat/build-out/bench-staging/android/app/src/main/assets/bench/copy.txt	2026-12-28 15:26:49
+@@ -0,0 +1 @@
++The morning train to the coast leaves the old station at seven fifteen. It stops at the market town, the river bridge, the long field of sunflowers and the small harbor where the fishing boats come in. Passengers who want the harbor should sit in the first two carriages, because the platform there is short. Tickets can be bought on board, but the conductor only takes cash, so bring coins. In summer the train is crowded by eight o'clock, and in winter it is often almost empty. The return train leaves the harbor at five in the afternoon and arrives back at the old station a little after six thirty.
+diff -ruN -x jniLibs -x build -x .gradle -x local.properties -x *.png gemma-lab/bonsai2/android/app/src/main/assets/bench/read.txt BonsaiChat/build-out/bench-staging/android/app/src/main/assets/bench/read.txt
+--- gemma-lab/bonsai2/android/app/src/main/assets/bench/read.txt	1969-12-31 17:00:00
++++ BonsaiChat/build-out/bench-staging/android/app/src/main/assets/bench/read.txt	2026-12-28 15:26:49
+@@ -0,0 +1,9 @@
++Caring for a small tree in a pot is a slow, patient kind of work. The first lesson most growers learn is that the soil matters more than the pot. A good mix drains quickly, holds a little moisture, and lets air reach the roots. Many growers combine fired clay, pumice and a small amount of fine bark, sifting out the dust so water does not pool at the bottom. When the mix is right, the tree can be watered thoroughly every time, until water runs from the drainage holes, and the roots will still breathe.
++
++Watering is the second lesson, and it is learned by watching rather than by following a schedule. In spring and early summer a tree may need water every day, sometimes twice on hot afternoons. In autumn the need falls away, and in winter a dormant tree may go a week or more between waterings. The surest test is to press a finger into the top of the soil: if it is dry a short way down, it is time to water. A chopstick pushed into the soil and left for ten minutes works as well; if it comes out dark and cool, the tree can wait.
++
++Light comes third. Most trees that are grown this way belong outdoors, where they feel the seasons. A maple or a juniper kept on a windowsill all year will weaken, because it never rests and never receives the full strength of the sun. Tropical species such as ficus are the exception, and even they grow stronger when they spend the warm months outside in bright shade.
++
++Feeding is gentle and steady. A diluted fertilizer every two weeks during the growing season keeps the foliage healthy without forcing long, coarse shoots. Growers stop feeding when the tree goes dormant and start again when the buds begin to swell.
++
++Shaping is the part that draws people in, yet it asks the most restraint. Branches are pruned to let light into the inner canopy, and new shoots are pinched back so that growth stays compact. Wire can guide a branch into a new line, but it must be checked every few weeks and removed before it bites into the bark. Repotting happens every two to five years, in early spring, when the roots have filled the pot; about a third of the root mass is trimmed so that fresh roots can grow into new soil. Over many seasons, these small decisions add up to a tree that looks old, calm and balanced, even though it may be no taller than a book.
+diff -ruN -x jniLibs -x build -x .gradle -x local.properties -x *.png gemma-lab/bonsai2/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/Llama.kt BonsaiChat/build-out/bench-staging/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/Llama.kt
+--- gemma-lab/bonsai2/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/Llama.kt	1969-12-31 17:00:00
++++ BonsaiChat/build-out/bench-staging/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/Llama.kt	2026-12-28 15:42:43
+@@ -0,0 +1,353 @@
++package io.github.lefevre7.bonsaibench
++
++import android.content.Context
++import android.util.Base64
++import java.io.File
++import java.net.HttpURLConnection
++import java.net.URL
++import org.json.JSONArray
++import org.json.JSONObject
++
++/**
++ * The llama.cpp speed test for Bonsai Chat (Bonsai Bench 0.2.0).
++ *
++ * It runs llama.cpp's own tools from PrismML's fork (release prism-b12397-30256a2),
++ * shipped as lib*.so so Android extracts them as executables:
++ *  - llama-bench: reading (prompt) and writing speed with random tokens;
++ *  - llama-server on 127.0.0.1: memory with a context allocated at 8K, 32K or 100K,
++ *    real text, the image reader and drafting, with the server's own timings.
++ * Every step is its own saved run, so a stopped or crashed suite keeps what it did.
++ */
++class LlamaRunner(private val c: Context) {
++  private fun log(line: String) = Store.log(c, line)
++  private val libDir = File(c.applicationInfo.nativeLibraryDir)
++  private val benchExe = File(libDir, "libllama_bench_exe.so")
++  private val serverExe = File(libDir, "libllama_server_exe.so")
++  private val port = 18095
++  private val threads = 4
++
++  data class GgufModel(val model: File, val mmproj: File?)
++
++  /** Bonsai language-model files on the phone, smallest first, each with its image reader if present. */
++  fun models(): List<GgufModel> {
++    val all = Store.modelsDir(c).listFiles { f -> f.name.endsWith(".gguf") }?.toList() ?: emptyList()
++    return all.filter { !it.name.contains("mmproj") }.sortedBy { it.length() }.map { m ->
++      val family = m.name.substringBefore("-PQ2").substringBefore("-PTQ1").substringBefore("-Q2_0")
++      GgufModel(m, all.firstOrNull { it.name.startsWith(family) && it.name.contains("mmproj") })
++    }
++  }
++
++  // ------------------------------------------------------------------ steps
++
++  /** One step of the suite: which tool, which settings. */
++  data class Step(
++    val test: String,          // speed | threads | depth | alloc | image | draft
++    val model: File,
++    val mmproj: File?,
++    val gpu: Boolean,
++    val kv: String,            // q4_0 | q8_0 | f16
++    val ctx: Int = 8192,       // server steps
++    val depth: Int = 0,        // bench depth steps
++    val threads: Int = 4,
++    val spec: String = "none", // draft steps
++    val imageTokens: Int = 0,  // image steps
++    val repack: Boolean = true, // llama.cpp copies CPU weights into a faster layout unless this is off
++  ) {
++    val title: String
++      get() = buildString {
++        append("$test ${model.name.substringBefore(".gguf")} ${if (gpu) "Vulkan" else "CPU"} KV $kv")
++        if (test in setOf("alloc", "image", "draft")) append(" ctx ${ctx / 1024}K")
++        if (depth > 0) append(" after $depth tokens")
++        if (threads != 4) append(" $threads threads")
++        if (spec != "none") append(" draft $spec")
++        if (imageTokens > 0) append(" image $imageTokens tokens")
++        if (!repack) append(" no repack")
++      }
++  }
++
++  /** The full suite: quick checks first, then memory at big contexts, drafting and long reads. */
++  fun plan(quick: Boolean): List<Step> {
++    val out = mutableListOf<Step>()
++    for ((m, mm) in models()) {
++      val is4b = m.name.contains("4B")
++      for (gpu in listOf(false, true)) out += Step("speed", m, mm, gpu, "q4_0")
++      if (quick) {
++        if (mm != null) out += Step("image", m, mm, false, "q4_0", imageTokens = 512)
++        continue
++      }
++      out += Step("speed", m, mm, false, "q4_0", repack = false)
++      out += Step("alloc", m, mm, false, "q4_0", ctx = 8192, repack = false)
++      if (!is4b) out += Step("threads", m, mm, false, "q4_0", threads = 8)
++      for (gpu in listOf(false, true)) {
++        for (ctx in listOf(8192, 32768, 100000)) out += Step("alloc", m, mm, gpu, "q4_0", ctx = ctx)
++        if (mm != null) for (t in listOf(512, 1024)) out += Step("image", m, mm, gpu, "q4_0", imageTokens = t)
++      }
++      for (gpu in listOf(false, true)) {
++        out += Step("alloc", m, mm, gpu, "f16", ctx = 8192)
++        for (ctx in listOf(8192, 32768)) out += Step("alloc", m, mm, gpu, "q8_0", ctx = ctx)
++      }
++      for (gpu in listOf(false, true)) {
++        out += Step("draft", m, mm, gpu, "q4_0", spec = "none")
++        out += Step("draft", m, mm, gpu, "q4_0", spec = "ngram-mod")
++        if (is4b) out += Step("draft", m, mm, gpu, "q4_0", spec = "draft-mtp")
++      }
++      for (gpu in listOf(false, true)) out += Step("depth", m, mm, gpu, "q4_0", depth = if (is4b) 4096 else 8192)
++      for (gpu in listOf(false, true)) out += Step("alloc", m, mm, gpu, "q8_0", ctx = 100000)
++    }
++    return out
++  }
++
++  fun suite(job: JSONObject) {
++    if (!benchExe.exists() || !serverExe.exists()) {
++      log("this APK has no llama.cpp tools")
++      return
++    }
++    val steps = plan(job.optBoolean("quick"))
++    if (steps.isEmpty()) {
++      log("no Bonsai .gguf files on the phone; download them from the Mac first")
++      return
++    }
++    log("llama.cpp speed test: ${steps.size} steps")
++    var vulkanFailures = 0
++    var vulkanWorks = false
++    for ((i, s) in steps.withIndex()) {
++      if (s.gpu && !vulkanWorks && vulkanFailures >= 2) {
++        log("(${i + 1}/${steps.size}) skipped: ${s.title} (Vulkan failed twice)")
++        continue
++      }
++      log("(${i + 1}/${steps.size}) ${s.title}" + estimate(s))
++      val run = runStep(s)
++      if (s.gpu) {
++        val ok = run.has("decode_tok_s") || run.has("prefill_tok_s")
++        if (ok) vulkanWorks = true else vulkanFailures++
++      }
++    }
++    log("llama.cpp speed test finished")
++  }
++
++  /** My estimate of the step's memory, logged next to its title for comparison with the measurement. */
++  private fun estimate(s: Step): String {
++    if (s.test !in setOf("alloc", "image", "draft")) return ""
++    val perToken = if (s.model.name.contains("4B")) 16_384 else 6_144   // KV numbers per token
++    val bytesPer = when (s.kv) { "f16" -> 2.0; "q8_0" -> 34.0 / 32; else -> 18.0 / 32 }
++    val kvMb = perToken * bytesPer * s.ctx / 1e6
++    val fixedMb = if (s.model.name.contains("4B")) 53 else 20
++    val readerMb = if (s.test == "image") (s.mmproj?.length() ?: 0) / 1e6 else 0.0
++    val total = s.model.length() / 1e6 + readerMb + kvMb + fixedMb
++    return " (estimate ${total.toLong()} MB before working memory: KV ${kvMb.toLong()} MB)"
++  }
++
++  // --------------------------------------------------------------- one step
++
++  private fun baseRun(s: Step) = JSONObject()
++    .put("kind", "llama").put("test", s.test).put("model", s.model.name).put("mmproj", s.mmproj?.name ?: "")
++    .put("backend", if (s.gpu) "Vulkan" else "CPU").put("kv", s.kv).put("threads", s.threads).put("repack", s.repack)
++    .put("engine", "llama.cpp prism-b12397-30256a2").put("started", Store.now())
++
++  private fun devArgs(s: Step) = if (s.gpu) listOf("-ngl", "99", "-dev", "Vulkan0") else listOf("-ngl", "0", "-dev", "none")
++
++  private fun runStep(s: Step): JSONObject {
++    val t0 = System.nanoTime()
++    val run = baseRun(s)
++    try {
++      if (s.test in setOf("speed", "threads", "depth")) benchStep(s, run) else serverStep(s, run)
++    } catch (t: Throwable) {
++      run.put("error", t.toString())
++      log("  failed: $t")
++    }
++    run.put("ended", Store.now()).put("seconds", (System.nanoTime() - t0) / 1e9)
++    Store.appendRun(c, run)
++    return run
++  }
++
++  /** Starts a tool through the shell so its own pid is known (exec keeps the pid). */
++  private fun start(args: List<String>): kotlin.Pair<Process, Int?> {
++    val pb = ProcessBuilder(listOf("/system/bin/sh", "-c", "echo \$\$; exec \"\$0\" \"\$@\"") + args)
++      .directory(libDir).redirectErrorStream(true)
++    pb.environment()["LD_LIBRARY_PATH"] = libDir.path
++    val proc = pb.start()
++    val pid = readLineRaw(proc)?.trim()?.toIntOrNull()
++    return kotlin.Pair(proc, pid)
++  }
++
++  /** Reads one line byte by byte, so the rest of the stream stays unbuffered for the output reader. */
++  private fun readLineRaw(proc: Process): String? {
++    val sb = StringBuilder()
++    val input = proc.inputStream
++    while (true) {
++      val b = input.read()
++      if (b < 0) return if (sb.isEmpty()) null else sb.toString()
++      if (b == '\n'.code) return sb.toString()
++      sb.append(b.toChar())
++    }
++  }
++
++  /** Collects a process's output in the background, keeping the last 24 KB. */
++  private class Tail(proc: Process) {
++    private val buf = StringBuilder()
++    val thread = Thread {
++      runCatching {
++        proc.inputStream.bufferedReader().forEachLine { line ->
++          synchronized(buf) {
++            buf.append(line).append('\n')
++            if (buf.length > 48_000) buf.delete(0, buf.length - 24_000)
++          }
++        }
++      }
++    }.apply { isDaemon = true; start() }
++    fun text(): String = synchronized(buf) { buf.takeLast(24_000).toString() }
++  }
++
++  private fun benchStep(s: Step, run: JSONObject) {
++    val args = mutableListOf(benchExe.path, "-m", s.model.path, "-p", "512", "-n", "128",
++      "-r", if (s.depth > 0) "1" else "2", "-t", s.threads.toString(), "-fa", "on",
++      "-ctk", s.kv, "-ctv", s.kv, "-o", "jsonl").apply { addAll(devArgs(s)) }
++    if (s.depth > 0) args += listOf("-d", s.depth.toString())
++    if (!s.repack) args += listOf("--repack", "0")
++    run.put("command", args.drop(1).joinToString(" ") { it.substringAfterLast('/') })
++    val (proc, pid) = start(args)
++    val mem = MemSampler(c, pid).start()
++    val tail = Tail(proc)
++    val exit = proc.waitFor()
++    tail.thread.join(2000)
++    val m = mem.stop()
++    val out = tail.text()
++    run.put("exit", exit).put("memory", m).put("output", out)
++    for (line in out.lines()) {
++      if (!line.trim().startsWith("{")) continue
++      val j = runCatching { JSONObject(line.trim()) }.getOrNull() ?: continue
++      val ts = j.optDouble("avg_ts", -1.0)
++      if (j.optInt("n_prompt") > 0) run.put("prefill_tok_s", ts).put("depth", j.optInt("n_depth"))
++      if (j.optInt("n_gen") > 0) run.put("decode_tok_s", ts)
++    }
++    summarize(run, exit)
++  }
++
++  private fun serverStep(s: Step, run: JSONObject) {
++    val args = mutableListOf(serverExe.path, "-m", s.model.path, "-c", s.ctx.toString(), "-np", "1",
++      "-fa", "on", "-ctk", s.kv, "-ctv", s.kv, "-t", threads.toString(),
++      "--host", "127.0.0.1", "--port", port.toString(), "--no-webui").apply { addAll(devArgs(s)) }
++    if (s.test == "image" && s.mmproj != null) {
++      args += listOf("--mmproj", s.mmproj.path, "--image-min-tokens", s.imageTokens.toString(),
++                     "--image-max-tokens", s.imageTokens.toString())
++    }
++    if (!s.repack) args += "--no-repack"
++    if (s.spec != "none") {
++      args += listOf("--spec-type", s.spec)
++      if (s.spec == "draft-mtp") args += listOf("--spec-draft-n-max", "2", "--spec-draft-n-min", "0", "--spec-draft-p-min", "0")
++    }
++    run.put("ctx", s.ctx).put("spec", s.spec).put("image_tokens", s.imageTokens)
++    run.put("command", args.drop(1).joinToString(" ") { it.substringAfterLast('/') })
++    val tStart = System.nanoTime()
++    val (proc, pid) = start(args)
++    val mem = MemSampler(c, pid).start()
++    val tail = Tail(proc)
++    try {
++      if (!waitHealthy(proc, 600)) {
++        run.put("error", if (proc.isAlive) "server not ready after 600 s" else "server exited with ${proc.exitValue()}")
++      } else {
++        run.put("load_s", (System.nanoTime() - tStart) / 1e9)
++        when (s.test) {
++          "alloc" -> request(run, "read", readMessages(), 64)
++          "image" -> request(run, "image", imageMessages(), 48)
++          "draft" -> {
++            request(run, "copy", copyMessages(), 160)
++            request(run, "story", storyMessages(), 160)
++          }
++        }
++      }
++    } finally {
++      proc.destroy()
++      if (!proc.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) proc.destroyForcibly()
++      tail.thread.join(2000)
++    }
++    val m = mem.stop()
++    run.put("exit", runCatching { proc.exitValue() }.getOrDefault(-1)).put("memory", m).put("output", tail.text())
++    summarize(run, 0)
++  }
++
++  private fun waitHealthy(proc: Process, seconds: Int): Boolean {
++    repeat(seconds * 2) {
++      if (!proc.isAlive) return false
++      val ok = runCatching {
++        val conn = URL("http://127.0.0.1:$port/health").openConnection() as HttpURLConnection
++        conn.connectTimeout = 500
++        conn.readTimeout = 1000
++        conn.responseCode == 200
++      }.getOrDefault(false)
++      if (ok) return true
++      Thread.sleep(500)
++    }
++    return false
++  }
++
++  /** One chat request; its timings go into run[name] and the first ones also into the top-level fields. */
++  private fun request(run: JSONObject, name: String, messages: JSONArray, maxTokens: Int) {
++    val body = JSONObject().put("messages", messages).put("max_tokens", maxTokens).put("temperature", 0)
++      .put("top_k", 1).put("seed", 1).put("chat_template_kwargs", JSONObject().put("enable_thinking", false))
++    val conn = URL("http://127.0.0.1:$port/v1/chat/completions").openConnection() as HttpURLConnection
++    conn.requestMethod = "POST"
++    conn.doOutput = true
++    conn.connectTimeout = 5_000
++    conn.readTimeout = 3_600_000
++    conn.setRequestProperty("Content-Type", "application/json")
++    val bytes = body.toString().toByteArray()
++    conn.setFixedLengthStreamingMode(bytes.size)
++    val t0 = System.nanoTime()
++    conn.outputStream.use { it.write(bytes) }
++    val text = (if (conn.responseCode == 200) conn.inputStream else conn.errorStream).use { it.readBytes().decodeToString() }
++    val secs = (System.nanoTime() - t0) / 1e9
++    val r = JSONObject().put("http", conn.responseCode).put("seconds", secs)
++    runCatching {
++      val d = JSONObject(text)
++      val t = d.optJSONObject("timings") ?: JSONObject()
++      r.put("prompt_tokens", t.optInt("prompt_n")).put("prefill_tok_s", t.optDouble("prompt_per_second"))
++        .put("prompt_ms", t.optDouble("prompt_ms"))
++        .put("gen_tokens", t.optInt("predicted_n")).put("decode_tok_s", t.optDouble("predicted_per_second"))
++      if (t.has("draft_n")) r.put("draft_n", t.optInt("draft_n")).put("draft_accepted", t.optInt("draft_n_accepted"))
++      val msg = d.getJSONArray("choices").getJSONObject(0).getJSONObject("message")
++      r.put("answer", msg.optString("content").take(600))
++    }.onFailure { r.put("error", text.take(600)) }
++    run.put(name, r)
++    if (!run.has("prefill_tok_s") && r.has("prefill_tok_s")) {
++      run.put("prefill_tok_s", r.getDouble("prefill_tok_s")).put("decode_tok_s", r.optDouble("decode_tok_s"))
++        .put("prompt_tokens", r.optInt("prompt_tokens"))
++    }
++  }
++
++  private fun summarize(run: JSONObject, exit: Int) {
++    val m = run.optJSONObject("memory") ?: JSONObject()
++    val parts = mutableListOf<String>()
++    if (run.has("prefill_tok_s")) parts += "read %.1f tok/s".format(run.getDouble("prefill_tok_s"))
++    if (run.has("decode_tok_s")) parts += "write %.1f tok/s".format(run.getDouble("decode_tok_s"))
++    run.optJSONObject("copy")?.let { if (it.has("draft_n")) parts += "drafts ${it.optInt("draft_accepted")}/${it.optInt("draft_n")} accepted" }
++    run.optJSONObject("image")?.let { parts += "image ${it.optInt("prompt_tokens")} tokens in %.1f s".format(it.optDouble("prompt_ms") / 1000) }
++    if (run.has("load_s")) parts += "load %.1f s".format(run.getDouble("load_s"))
++    parts += "peak ${m.optLong("peak_rss_mb")} MB RSS / ${m.optLong("peak_pss_mb")} MB PSS"
++    if (m.optLong("peak_gpu_driver_mb", -1) >= 0) parts += "GPU driver ${m.optLong("peak_gpu_driver_mb")} MB"
++    if (exit != 0) parts += "exit $exit${if (exit > 128) " (signal ${exit - 128})" else ""}"
++    if (run.has("error")) parts += "error: ${run.optString("error").take(120)}"
++    log("  " + parts.joinToString(", "))
++  }
++
++  // -------------------------------------------------------------- prompts
++
++  private fun asset(name: String) = c.assets.open("bench/$name").use { it.readBytes() }
++
++  private fun user(text: String) = JSONArray().put(JSONObject().put("role", "user").put("content", text))
++
++  private fun readMessages() = user(asset("read.txt").decodeToString() + "\n\nSummarize the text above in one sentence.")
++
++  private fun copyMessages() = user("Copy the following text exactly, word for word, and add nothing else:\n\n" +
++    asset("copy.txt").decodeToString())
++
++  private fun storyMessages() = user("Write a short story of about 120 words about a lighthouse keeper who finds a message in a bottle.")
++
++  private fun imageMessages(): JSONArray {
++    val b64 = Base64.encodeToString(asset("test-photo.png"), Base64.NO_WRAP)
++    val content = JSONArray()
++      .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/png;base64,$b64")))
++      .put(JSONObject().put("type", "text").put("text", "Describe this image briefly and copy any text in it."))
++    return JSONArray().put(JSONObject().put("role", "user").put("content", content))
++  }
++}
+diff -ruN -x jniLibs -x build -x .gradle -x local.properties -x *.png gemma-lab/bonsai2/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/MainActivity.kt BonsaiChat/build-out/bench-staging/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/MainActivity.kt
+--- gemma-lab/bonsai2/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/MainActivity.kt	2026-12-14 10:01:43
++++ BonsaiChat/build-out/bench-staging/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/MainActivity.kt	2026-12-28 15:27:12
+@@ -178,7 +178,7 @@
+         if (tick++ % 5 == 0) DeviceInfo.recordNewExits(c)
+         val marker = Store.runningFile(c)
+         val job = if (marker.exists() && engineAlive(c)) runCatching { JSONObject(marker.readText()) }.getOrNull() else null
+-        val models = Store.modelsDir(c).listFiles { f -> f.name.endsWith(".litertlm") }?.sortedBy { it.name } ?: emptyList()
++        val models = Store.modelsDir(c).listFiles { f -> f.name.endsWith(".litertlm") || f.name.endsWith(".gguf") }?.sortedBy { it.name } ?: emptyList()
+         val cacheMb = Store.dirSizeMb(c.cacheDir)
+         val st = "free ${Store.freeStorageMb(c)} MB · models folder ${Store.dirSizeMb(Store.modelsDir(c))} MB · caches $cacheMb MB"
+         listOf(Store.tailLog(c), job, models, st, Store.runCount(c))
+@@ -303,7 +303,7 @@
+       OutlinedButton(enabled = !busy, onClick = {
+         ui("clear caches") {
+           // Caches in the cache folder, and any an older app version wrote next to the models.
+-          val stale = Store.modelsDir(c).listFiles { f -> !f.name.endsWith(".litertlm") }?.toList() ?: emptyList()
++          val stale = Store.modelsDir(c).listFiles { f -> !f.name.endsWith(".litertlm") && !f.name.endsWith(".gguf") }?.toList() ?: emptyList()
+           val mb = Store.dirSizeMb(c.cacheDir) + stale.sumOf { Store.dirSizeMb(it) }
+           c.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+           stale.forEach { it.deleteRecursively() }
+@@ -337,7 +337,8 @@
+          "Cache files make the next load faster but can be as big as the model, or bigger on GPU; turn them off when space is short. " +
+          "Speculative decoding applies to the 30 prompts, and only to files with a drafter (Gemma 4 E2B has one).",
+          style = MaterialTheme.typography.bodySmall)
+-    val ready = !busy && selected != null
++    // LiteRT-LM runs need a .litertlm file; .gguf files are for the llama.cpp speed test below.
++    val ready = !busy && selected?.endsWith(".litertlm") == true
+     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+       Button(enabled = ready, onClick = {
+         job("benchmark", "benchmark $selected ${if (gpu) "GPU" else "CPU"} ${if (ynnpack) "YNNPACK" else ""}")
+@@ -358,6 +359,32 @@
+     OutlinedButton(enabled = ready, onClick = {
+       job("cli-benchmark", "benchmark in a separate process $selected ${if (gpu) "GPU" else "CPU"} ${if (ynnpack) "YNNPACK" else ""}")
+     }) { Text("Benchmark in a separate process (shows crash output)") }
++
++    HorizontalDivider()
++    Text("llama.cpp speed test (Bonsai Chat)", style = MaterialTheme.typography.titleMedium)
++    val ggufs = local.filter { it.name.endsWith(".gguf") }
++    val lms = ggufs.filter { !it.name.contains("mmproj") }
++    Text(
++      if (lms.isEmpty()) "No Bonsai .gguf files on the phone yet. Get the model list and download them first."
++      else lms.joinToString("\n") { m ->
++        val family = m.name.substringBefore("-PQ2").substringBefore("-PTQ1").substringBefore("-Q2_0")
++        val reader = ggufs.any { it.name.startsWith(family) && it.name.contains("mmproj") }
++        "${m.name.substringBefore(".gguf")}: " + if (reader) "image reader found" else "no image reader (image steps skipped)"
++      },
++      style = MaterialTheme.typography.bodySmall,
++    )
++    Text("Runs PrismML's llama.cpp on the CPU and on the GPU through Vulkan: reading and writing speed, memory with " +
++         "8K, 32K and 100K contexts, 4-bit, 8-bit and 16-bit KV cache, the image reader, drafting, and speed after a " +
++         "long text. Every step is saved as it finishes. The full test takes about an hour; the screen can be off.",
++         style = MaterialTheme.typography.bodySmall)
++    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
++      Button(enabled = !busy && lms.isNotEmpty(), onClick = {
++        job("llama-suite", "llama.cpp speed test") { put("quick", false) }
++      }) { Text("Run the speed test") }
++      OutlinedButton(enabled = !busy && lms.isNotEmpty(), onClick = {
++        job("llama-suite", "llama.cpp quick check") { put("quick", true) }
++      }) { Text("Quick check (a few minutes)") }
++    }
+ 
+     HorizontalDivider()
+     Text("Results: $runCount saved on the phone", style = MaterialTheme.typography.titleMedium)
+diff -ruN -x jniLibs -x build -x .gradle -x local.properties -x *.png gemma-lab/bonsai2/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/MemSampler.kt BonsaiChat/build-out/bench-staging/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/MemSampler.kt
+--- gemma-lab/bonsai2/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/MemSampler.kt	2026-12-14 10:01:28
++++ BonsaiChat/build-out/bench-staging/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/MemSampler.kt	2026-12-28 15:42:43
+@@ -69,7 +69,7 @@
+     thread?.interrupt()
+     thread?.join(1000)
+     return JSONObject()
+-      .put("measured_process", if (pid == null) "engine (in-app)" else "litert_lm_main pid $pid")
++      .put("measured_process", if (pid == null) "engine (in-app)" else "separate process pid $pid")
+       .put("avg_rss_mb", if (rssCount > 0) Math.round(rssSum / rssCount / 1024) else -1)
+       .put("peak_rss_mb", peakRssKb / 1024)
+       .put("peak_hwm_mb", peakHwmKb / 1024)
+diff -ruN -x jniLibs -x build -x .gradle -x local.properties -x *.png gemma-lab/bonsai2/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/Runner.kt BonsaiChat/build-out/bench-staging/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/Runner.kt
+--- gemma-lab/bonsai2/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/Runner.kt	2026-12-14 11:01:41
++++ BonsaiChat/build-out/bench-staging/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/Runner.kt	2026-12-28 15:27:12
+@@ -32,6 +32,7 @@
+       "benchmark" -> benchmarkJob(job)
+       "prompts" -> promptsJob(job)
+       "cli-benchmark" -> cliJob(job)
++      "llama-suite" -> LlamaRunner(c).suite(job)
+       else -> log("unknown job ${job.optString("kind")}")
+     }
+   }

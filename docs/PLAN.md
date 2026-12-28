@@ -1,10 +1,12 @@
 # Bonsai Chat: plan
 
-**Status (2026-12-28):**
-- The owner answered all 31 questions.
-- Nothing is built yet.
-- I'm waiting for the owner's go-ahead on the downloads listed at the end.
-- First step: the speed test on the owner's phone, Bonsai Bench 0.2.0 in `~/AndroidStudioProjects/gemma-lab/bonsai2/android`.
+**Status (2026-12-28, evening):**
+- The owner answered all 31 questions and approved the downloads.
+- Downloaded and checked: PrismML's four GGUF files (sha256 match), the llama.cpp fork source and Vulkan-Headers.
+- llama.cpp is built for the Mac and for Android (`tools/build_llama.sh`).
+- Bonsai Bench 0.2.0, the phone speed test, is built and checked on the emulator. It's ready for the owner; `docs/SPEED_TEST.md` explains it.
+- The Mac quality test (`bench/mac/kv_quality.py`) is running. Results go to `bench/results/mac/`.
+- No chat-app code yet. It waits for the phone numbers.
 
 ## Goal
 
@@ -153,7 +155,7 @@ Both figures are with 4-bit KV.
 
 ## Speed test (Bonsai Bench 0.2.0 on the owner's phone)
 
-The test uses the same native code the app will use: a small C++ layer over libllama and libmtmd, packaged like the current `litert_lm_advanced_main`. It runs:
+The test runs llama.cpp's own tools (llama-bench, and llama-server on 127.0.0.1) rather than the app's future C++ layer. They exercise the same library code (libllama, libmtmd, the drafting code) and report clean timings. It runs:
 - **Models:** the 2B, and the 4B with and without its draft layer.
 - **Backends:** CPU and Vulkan.
 - **Memory:** right after allocating 8K, 32K and 100K contexts.
@@ -187,10 +189,10 @@ Results upload to the Mac's `results/` folder, as before.
 - **MTP with a 4-bit KV cache:** PrismML documents MTP with `q8_0` KV only on CUDA.
 - **Play's 16 KB page rule:** native libraries must be 16 KB-aligned for Google Play. NDK r28 does this by default; check it.
 
-## Downloads (waiting for the owner's yes)
+## Downloads (approved and done 2026-12-28)
 
-- PrismML's llama.cpp fork source, release `prism-b12397-30256a2`, from GitHub: about 30 MB (no exact size given in advance).
-- Khronos Vulkan-Headers `vulkan-sdk-1.4.370.0` from GitHub: a few MB. The NDK has no `vulkan.hpp`.
+- PrismML's llama.cpp fork source, release `prism-b12397-30256a2`, from GitHub: 39,580,850 bytes, sha256 `f6931b75…ac65`.
+- Khronos Vulkan-Headers `vulkan-sdk-1.4.370.0` from GitHub: 3,463,206 bytes, sha256 `e5c30210…ac1e`. The NDK has no `vulkan.hpp`. The SPIR-V headers llama.cpp's Vulkan build also wants come from the NDK itself, so no download.
 - The four model files above from Hugging Face: 2,523,514,144 bytes (2.52 GB).
 - Later, for the app: Gradle libraries (a Markdown renderer, Room, PdfBox-Android), estimated at 20–60 MB.
 

@@ -4,7 +4,7 @@ An Android app for chatting with PrismML's Ternary Bonsai 2 (2B or 4B) on the ph
 
 **Read `docs/PLAN.md` first.** It holds the owner's 31 decisions, the model files, the memory estimates, and the test plans.
 
-**Status (2026-12-28):** plan only. The first step is a speed test on the owner's phone, Bonsai Bench 0.2.0 in `~/AndroidStudioProjects/gemma-lab/bonsai2/android`, before any app code.
+**Status (2026-12-28):** llama.cpp is built and the phone speed test (Bonsai Bench 0.2.0) is ready (`docs/SPEED_TEST.md`). There's no chat-app code yet.
 
 ## Rules
 
@@ -18,9 +18,29 @@ An Android app for chatting with PrismML's Ternary Bonsai 2 (2B or 4B) on the ph
 - **Numbers:** show every number cited and explain terms in plain words.
 - **Other people's phones:** the app is for them too. Never hard-code the owner's phone; read the memory, CPU features and GPU of each phone.
 
-## Layout (planned)
+## Layout
 
 - `docs/PLAN.md`: decisions, files, engine, memory, tests, risks.
-- Gradle project at the root, once the speed test is done:
-  - `app/`: Compose UI and the engine service;
-  - a native module for the C++ layer over libllama and libmtmd.
+- `docs/SPEED_TEST.md`: Bonsai Bench 0.2.0, the llama.cpp speed test for the phone.
+- `tools/build_llama.sh`: builds PrismML's llama.cpp for the Mac (`mac`) and Android (`android`, then `strip`). It never downloads.
+- `tools/serve_test_files.py`: the Wi-Fi server, a copy of bonsai2's that also lists `.gguf` files. Run it only while the owner tests, with Apple's Python:
+  `/usr/bin/python3 -I -u tools/serve_test_files.py --dir build-out/serve --results bench/results/phone`.
+- `bench/mac/kv_quality.py`: KV-cache quality on the Mac (KLD, 30 app prompts, long-context recall). `bench/results/` holds results.
+- `bench/bonsai-bench-0.2.0.patch`: the speed test's changes to `gemma-lab/bonsai2/android`. Apply it only after the looped-Bonsai session agrees.
+- Planned, once the speed test is done: a Gradle project at the root, with `app/` (Compose UI and the engine service) and a native module (the C++ layer over libllama and libmtmd).
+- Not in git:
+  - `third_party/` (sources and their tarballs);
+  - `models/` (PrismML's GGUFs);
+  - `build-out/`:
+    - `android-arm64`: stripped libraries;
+    - `bench-staging`: the Bonsai Bench build copy;
+    - `serve`: links the phone downloads from;
+    - `mac-quality`: the quality test's work files.
+
+## Gotchas (2026-12-28)
+
+- Every Vulkan tool needs `-dev Vulkan0` or `-dev none`. Otherwise a CPU run may still offload work to the GPU.
+- llama-completion ignores `--chat-template-kwargs`, and its `-rea off` doesn't stop thinking. Use llama-server with `chat_template_kwargs: {"enable_thinking": false}`.
+- Weight repacking (on by default) roughly doubles CPU memory while loading: llama-bench peaked at about 1.16 GB for the 2B on the emulator. The speed test measures with and without it.
+- The NDK's glslc lacks `GL_EXT_integer_dot_product`. That may slow Vulkan's quantized matrix products; a newer glslc would be a new download.
+- llama.cpp warns that Qwen-VL models want at least 1,024 image tokens for grounding (pointing at things). 512 is fine for describing a picture.

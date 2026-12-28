@@ -23,3 +23,6 @@ results/
 
 # macOS
 .DS_Store
+third_party/llama.cpp/
+third_party/Vulkan-Headers/
+build-out/
