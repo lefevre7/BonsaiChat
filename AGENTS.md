@@ -22,6 +22,7 @@ An Android app for chatting with PrismML's Ternary Bonsai 2 (2B or 4B) on the ph
 
 - `docs/PLAN.md`: decisions, files, engine, memory, tests, risks.
 - `docs/SPEED_TEST.md`: Bonsai Bench 0.2.0, the llama.cpp speed test for the phone.
+- `docs/RESULTS.md`: measured results (Mac KV-cache quality so far).
 - `tools/build_llama.sh`: builds PrismML's llama.cpp for the Mac (`mac`) and Android (`android`, then `strip`). It never downloads.
 - `tools/serve_test_files.py`: the Wi-Fi server, a copy of bonsai2's that also lists `.gguf` files. Run it only while the owner tests, with Apple's Python:
   `/usr/bin/python3 -I -u tools/serve_test_files.py --dir build-out/serve --results bench/results/phone`.
