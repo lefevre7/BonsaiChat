@@ -4,7 +4,7 @@
 - The owner answered all 31 questions and approved the downloads.
 - Downloaded and checked: PrismML's four GGUF files (sha256 match), the llama.cpp fork source and Vulkan-Headers.
 - llama.cpp is built for the Mac and for Android (`tools/build_llama.sh`).
-- Bonsai Bench 0.2.0, the phone speed test, is built and checked on the emulator. It's ready for the owner; `docs/SPEED_TEST.md` explains it.
+- Bonsai Bench 0.2.0, the phone speed test, is built, checked on the emulator, and applied in `gemma-lab/bonsai2/android` with the loop study's OK. It's ready for the owner; `docs/SPEED_TEST.md` explains it.
 - The Mac quality test (`bench/mac/kv_quality.py`) is running. Results go to `bench/results/mac/`.
 - No chat-app code yet. It waits for the phone numbers.
 

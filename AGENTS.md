@@ -26,7 +26,7 @@ An Android app for chatting with PrismML's Ternary Bonsai 2 (2B or 4B) on the ph
 - `tools/serve_test_files.py`: the Wi-Fi server, a copy of bonsai2's that also lists `.gguf` files. Run it only while the owner tests, with Apple's Python:
   `/usr/bin/python3 -I -u tools/serve_test_files.py --dir build-out/serve --results bench/results/phone`.
 - `bench/mac/kv_quality.py`: KV-cache quality on the Mac (KLD, 30 app prompts, long-context recall). `bench/results/` holds results.
-- `bench/bonsai-bench-0.2.0.patch`: the speed test's changes to `gemma-lab/bonsai2/android`. Apply it only after the looped-Bonsai session agrees.
+- `bench/bonsai-bench-0.2.0.patch`: the speed test's changes to `gemma-lab/bonsai2/android`, applied there on 2026-12-28 with the loop study's OK. Change that folder only after agreeing with the looped-Bonsai session. It may later rebuild the LiteRT-LM libraries on top of 0.2.0, and will message first.
 - Planned, once the speed test is done: a Gradle project at the root, with `app/` (Compose UI and the engine service) and a native module (the C++ layer over libllama and libmtmd).
 - Not in git:
   - `third_party/` (sources and their tarballs);

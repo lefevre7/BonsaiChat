@@ -39,13 +39,15 @@ The new screen section is "llama.cpp speed test (Bonsai Chat)". Everything else 
 
 ## Files
 
-- `bench/bonsai-bench-0.2.0.patch`: the source changes against `gemma-lab/bonsai2/android` (0.1.4). The build copy is `build-out/bench-staging/android` (not in git).
+- `bench/bonsai-bench-0.2.0.patch`: the source changes against 0.1.4, now applied in `gemma-lab/bonsai2/android`.
 - `bench/assets/test-photo.png`: the test picture (three shapes, "BONSAI 42", one line of small print). It also ships as an app asset.
 - `tools/serve_test_files.py`: a copy of bonsai2's server that also lists `.gguf` files.
 
-## Why the APK is built from a copy
+## Where the source lives
 
-`gemma-lab/bonsai2/AGENTS.md` asks the looped-Bonsai study and this project to agree before either changes `android/`, and the StockSignal session is rebuilding its LiteRT-LM library. So `android/` is untouched. The patch applies once the other sessions agree.
+`gemma-lab/bonsai2/AGENTS.md` asks the looped-Bonsai study and this project to agree before either changes `android/`. 0.2.0 was first built from a copy. The loop study agreed the same day, so the changes are now in `gemma-lab/bonsai2/android`. That folder's build is the APK in `bonsai2/dist/` and `build-out/serve/`: sha256 `fd7a2108d8def33e10925c2128f910f86b090e6b12794750f7ebdb6e3df55ece`, 66,564,398 bytes.
+- `bench/bonsai-bench-0.2.0.patch` stays as the record of the changes against 0.1.4.
+- The 0.1.4 APK went to the Trash, not deleted, and its `SHA256SUMS` line was removed.
 
 ## Emulator check (2026-12-28)
 
