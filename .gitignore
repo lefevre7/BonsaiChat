@@ -1,0 +1,25 @@
+# Android / Gradle
+.gradle/
+build/
+*/build/
+local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Models and downloads never go in git
+*.gguf
+models/
+third_party/downloads/
+
+# Test output
+results/
+
+# macOS
+.DS_Store
