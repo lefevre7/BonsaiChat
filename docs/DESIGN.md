@@ -1,6 +1,6 @@
 # Bonsai Chat: design
 
-Version 0.1.1, 2026-12-29. This is the initial design document: how the app is built and why. For the owner's decisions see `docs/PLAN.md` (answers 1–34); for what each version does see `docs/APP.md` and `CHANGELOG.md`; for measurements see `docs/RESULTS.md`.
+Version 0.2.0, 2026-12-29. This is the initial design document: how the app is built and why. For the owner's decisions see `docs/PLAN.md` (answers 1–34); for what each version does see `docs/APP.md` and `CHANGELOG.md`; for measurements see `docs/RESULTS.md`.
 
 ## 1. What it is
 
@@ -53,6 +53,7 @@ An Android app for chatting with PrismML's Ternary Bonsai 2 language models (2B 
 | Storage | `data/Db.kt`, `data/Settings.kt`, `data/Models.kt` | Chats and messages, settings, model files (download, resume, import, sha256). |
 | Device helpers | `util/Device.kt`, `util/Media.kt` | Big CPU cores, free memory, pictures and PDFs. |
 | Background | `ChatService.kt` | Keeps answers and downloads alive when the app isn't on screen, with a Stop button. |
+| Licenses | `ui/LicensesScreen.kt`, `assets/licenses/` | Settings → Open-source licenses: everything in the APK that others wrote, with its license text (since 0.2.0). |
 
 **Why one process.** The plan considered a separate engine process. The app instead keeps the engine in its own process, kept alive by the foreground service. Every message and each chat's memory file is saved as soon as it exists, so a crash loses at most the answer being written.
 

@@ -100,6 +100,16 @@ class SettingsScreenTest {
   }
 
   @Test
+  fun `About shows the version and opens the licenses`() {
+    var licenses = 0
+    compose.setContent { SettingsScreen(app, openLicenses = { licenses++ }) { backs++ } }
+    compose.onNodeWithText("Bonsai Chat ${appVersion(app)}, free and open source under the Apache License 2.0", substring = true)
+      .performScrollTo().assertIsDisplayed()
+    compose.onNodeWithText("Open-source licenses").performScrollTo().performClick()
+    assertEquals(1, licenses)
+  }
+
+  @Test
   fun `this phone's numbers and Back`() {
     show()
     compose.onNodeWithText("fast CPU cores used", substring = true).performScrollTo().assertIsDisplayed()

@@ -8,7 +8,7 @@ An Android app for chatting with PrismML's Ternary Bonsai 2 (2B or 4B) on the ph
 - `docs/APP.md`: what the current version does;
 - `CHANGELOG.md`: every version.
 
-**Status (2026-12-29):** Bonsai Chat 0.1.2 (versionCode 3); the app is the same as 0.1.1. It is checked on the Mac (engine), on the JVM (157 tests) and on the 4GB_Ram emulator (7 instrumented tests, plus the opt-in engine test). It has not been tried on the owner's phone yet.
+**Status (2026-12-29):** Bonsai Chat 0.2.0 (versionCode 4), which adds the open-source licenses screen. It is checked on the Mac (engine), on the JVM (167 tests) and on the 4GB_Ram emulator (8 instrumented tests, plus the opt-in engine test). It has not been tried on the owner's phone yet.
 
 ## Every change (each PR, or each commit to main)
 
@@ -40,6 +40,11 @@ An Android app for chatting with PrismML's Ternary Bonsai 2 (2B or 4B) on the ph
 - **Questions:** the owner answers numbered questions with lettered options (A = the recommendation). Ask before building anything not in `docs/PLAN.md`.
 - **Numbers:** show every number cited and explain terms in plain words.
 - **Other people's phones:** the app is for them too. Never hard-code the owner's phone; read the memory, CPU features and GPU of each phone.
+- **Licenses in the app:** whenever llama.cpp, `native/` or a library changes, update the notices: the list `OpenSourceNotices` in `ui/LicensesScreen.kt`, and its texts in `app/src/main/assets/licenses/`. Check what the release build really ships:
+  - the native side with the NDK's `llvm-nm` on the unstripped `third_party/llama.cpp/build-android/bin/*.so`. On 2026-12-29 libmtmd held stb_image, miniaudio, and SHA-256 with rotate-bits; not xxHash, SHA-1 or the video helper;
+  - the Java side with `./gradlew --offline :app:dependencies --configuration releaseRuntimeClasspath`. All of it was Apache 2.0.
+
+  Copy each license text word for word from its source.
 - **Tests must not fill the disk.** Fake model files must be sparse (`TestData.fakeDownload` writes one byte at the end, then checks with `du`). Never use `RandomAccessFile.setLength` for that: on macOS it writes every byte. On 2026-12-29 a test run wrote about 880 MB per test this way and filled the Mac's disk.
 
 ## Build and run

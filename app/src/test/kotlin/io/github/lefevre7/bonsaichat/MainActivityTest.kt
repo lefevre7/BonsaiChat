@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.lefevre7.bonsaichat.testutil.TestData
@@ -36,6 +37,20 @@ class MainActivityTest {
       compose.onNodeWithText("Speed or memory").assertIsDisplayed()
       scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
       compose.onNodeWithText("Download a model").assertIsDisplayed()
+    }
+  }
+
+  @Test
+  fun `Settings opens the open-source licenses, and Back returns`() {
+    ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+      compose.onNodeWithContentDescription("Settings").performClick()
+      compose.onNodeWithText("Open-source licenses").performScrollTo().performClick()
+      compose.onNodeWithText("llama.cpp").assertIsDisplayed()
+      scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+      compose.onNodeWithText("Speed or memory").assertIsDisplayed()
+      compose.onNodeWithText("Open-source licenses").performScrollTo().performClick()
+      compose.onNodeWithContentDescription("Back").performClick()
+      compose.onNodeWithText("Speed or memory").assertIsDisplayed()
     }
   }
 

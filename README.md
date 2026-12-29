@@ -7,7 +7,7 @@ Chat with PrismML's Ternary Bonsai 2 (2B or 4B) on an Android phone, offline:
 
 It uses llama.cpp (PrismML's fork) on the CPU. The GPU (Vulkan) is off for now: it crashed on the Adreno 660.
 
-Status: 0.1.2 (2026-12-29), checked on the Mac, the JVM and the emulator; not yet on a real phone. See `docs/APP.md`, `docs/DESIGN.md` and `CHANGELOG.md`. For agents and maintainers: `AGENTS.md`.
+Status: 0.2.0 (2026-12-29), checked on the Mac, the JVM and the emulator; not yet on a real phone. See `docs/APP.md`, `docs/DESIGN.md` and `CHANGELOG.md`. For agents and maintainers: `AGENTS.md`.
 
 **Phones:** Android 12 or newer, arm64. The app downloads the model you pick from PrismML's Hugging Face pages (pinned versions, checked by sha256):
 - 2B: 517 MB, plus 365 MB for its image reader;
@@ -142,3 +142,5 @@ The models are PrismML's Ternary Bonsai 2, which the app downloads from Hugging 
 - https://huggingface.co/prism-ml/Ternary-Bonsai-2-4B-gguf
 
 Their own license, on those pages, applies to them. They are not part of this repository.
+
+In the app, Settings → **Open-source licenses** lists everything the APK contains that others wrote. That includes the code llama.cpp's image reader compiles in: stb_image, miniaudio, SHA-256 and rotate-bits. Each entry shows its full license text.

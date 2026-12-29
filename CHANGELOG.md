@@ -2,6 +2,22 @@
 
 Every change bumps the version (`AGENTS.md`): **major** when it breaks what people have or removes a feature, **minor** for a new feature or a change people will notice, **patch** for fixes, tests, docs and internal changes. `versionCode` goes up by 1 each time.
 
+## 0.2.0 (versionCode 4), 2026-12-29: minor
+
+- **Open-source licenses in the app:**
+  - Settings has a new **About** section: the version, the Apache 2.0 license and the source code link.
+  - Its **Open-source licenses** button opens a screen listing everything in the APK that others wrote. Each entry shows its license's full text on request.
+- **What the list covers** (checked against the release build's libraries):
+  - **llama.cpp**, with ggml and the image reader: MIT.
+  - Three pieces compiled into llama.cpp's image reader:
+    - stb_image: MIT, or public domain;
+    - miniaudio: public domain, or MIT No Attribution;
+    - the SHA-256 code (public domain) with rotate-bits (MIT).
+  - **The Kotlin and AndroidX libraries:** Apache 2.0.
+  - **PrismML's models:** a pointer to their own license.
+- **Checked and left out, because the APK doesn't contain them:** llama.cpp's xxHash and SHA-1 code (not linked), and its video helper (built off for Android).
+- **Tests:** 10 new JVM tests and 1 new instrumented test. One checks that the app's Apache text is apache.org's, word for word.
+
 ## 0.1.2 (versionCode 3), 2026-12-29: patch
 
 The app itself is unchanged: a license, build instructions and build scripts others can use.

@@ -1,6 +1,15 @@
-# Bonsai Chat (current version: 0.1.2, 2026-12-29)
+# Bonsai Chat (current version: 0.2.0, 2026-12-29)
 
 What the app does, how a turn works, and where it differs from `docs/PLAN.md` (owner's answers 1–34). `docs/DESIGN.md` has the design; `CHANGELOG.md` lists every version.
+
+## 0.2.0 (2026-12-29)
+
+Settings has an **About** section with the version and the source code link. It also has an **Open-source licenses** screen. That screen lists:
+- llama.cpp (MIT), and the code compiled into its image reader: stb_image, miniaudio, SHA-256 and rotate-bits;
+- the Kotlin and AndroidX libraries (Apache 2.0);
+- PrismML's models, with a pointer to their own license.
+
+Each entry shows its full license text on request. `CHANGELOG.md` has the details.
 
 ## 0.1.2 (2026-12-29)
 
@@ -61,7 +70,8 @@ A patch release. Full list in `CHANGELOG.md`.
   - system prompt;
   - image reading and detail;
   - the default KV cache;
-  - speed or memory.
+  - speed or memory;
+  - About (since 0.2.0): the version, the source code link, and the open-source licenses.
 - **Under each answer:** written tokens, reading and writing speed, time to first token, and context used. Tap the answer for memory and mode details.
 
 ## How a turn works (0.1.0, still true)
@@ -111,7 +121,8 @@ JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ./gradle
 
 The APK is `app/build/outputs/apk/release/app-release.apk`; copy it to `build-out/serve/bonsai-chat-<version>.apk` for the phone.
 
-- 0.1.1: sha256 `f79aa3435fa22119a84070415a8340c17f9d9696d31eaf80b60349eaf18503cc`, 29,084,272 bytes.
+- 0.2.0: sha256 `3d818ae4fd743a8e074e8b279da510d5bf3ede34dd3d1b39436a41dd9a2cadf4`, 29,119,162 bytes.
+- 0.1.1: sha256 `f79aa3435fa22119a84070415a8340c17f9d9696d31eaf80b60349eaf18503cc`, 29,084,272 bytes (in `build-out/old-apks/`; 0.1.2 is the same app).
 - 0.1.0: sha256 `924acf2cfa361d516687b04ad60d0088673c3910345c55bc1f4015f7739ccb38`, 29,070,144 bytes (moved to `build-out/old-apks/`).
 
 Tests: see `AGENTS.md` ("Run the tests").

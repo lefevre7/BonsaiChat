@@ -18,8 +18,8 @@ android {
         minSdk = 31
         targetSdk = 36
         // Bump both at every change (AGENTS.md): versionCode by 1, versionName by semver.
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 4
+        versionName = "0.2.0"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // The on-device engine test needs the 2B on the phone and a few minutes: it runs only when asked for,
@@ -213,8 +213,9 @@ val jvmCoverageReport = tasks.register<JacocoReport>("jvmCoverageReport") {
 tasks.register<JacocoCoverageVerification>("jvmCoverageVerification") {
     description = "Fails if the JVM tests' line or branch coverage drops below the ratchet."
     dependsOn(jvmCoverageReport)
-    // Measured 2026-12-29 (0.1.1): 88.9% of lines (1,351 of 1,519), 66.3% of branches (860 of 1,298).
-    minimums(::jvmCoverageData, line = "0.88", branch = "0.66")
+    // Measured 2026-12-29: 0.1.1 had 88.9% of lines (1,351 of 1,519) and 66.3% of branches (860 of 1,298);
+    // 0.2.0 has 89.4% (1,419 of 1,587) and 66.5% (889 of 1,336).
+    minimums(::jvmCoverageData, line = "0.89", branch = "0.66")
 }
 
 val mergedDebugCoverageReport = tasks.register<JacocoReport>("mergedDebugCoverageReport") {
@@ -227,6 +228,6 @@ tasks.register<JacocoCoverageVerification>("mergedDebugCoverageVerification") {
     description = "Fails if the merged line or branch coverage drops below the ratchet."
     dependsOn(mergedDebugCoverageReport)
     // Measured 2026-12-29 (0.1.1), without the opt-in engine test: 89.4% of lines (1,358 of 1,519),
-    // 67.0% of branches (870 of 1,298). With it: 91.9% and 67.6%.
+    // 67.0% of branches (870 of 1,298); with it: 91.9% and 67.6%. 0.2.0: 89.9% (1,426 of 1,587), 67.4% (900 of 1,336).
     minimums(::mergedCoverageData, line = "0.89", branch = "0.66")
 }

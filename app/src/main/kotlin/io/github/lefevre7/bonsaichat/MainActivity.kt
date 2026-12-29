@@ -23,6 +23,7 @@ import androidx.lifecycle.lifecycleScope
 import io.github.lefevre7.bonsaichat.ui.Attachments
 import io.github.lefevre7.bonsaichat.ui.ChatListScreen
 import io.github.lefevre7.bonsaichat.ui.ChatScreen
+import io.github.lefevre7.bonsaichat.ui.LicensesScreen
 import io.github.lefevre7.bonsaichat.ui.ModelsScreen
 import io.github.lefevre7.bonsaichat.ui.SettingsScreen
 import io.github.lefevre7.bonsaichat.util.Media
@@ -35,6 +36,7 @@ sealed class Screen {
   data class Chat(val id: Long) : Screen()
   data object Models : Screen()
   data object Settings : Screen()
+  data object Licenses : Screen()
 }
 
 class MainActivity : ComponentActivity() {
@@ -66,7 +68,11 @@ class MainActivity : ComponentActivity() {
             }
             Screen.Settings -> {
               BackHandler { screen = Screen.Chats }
-              SettingsScreen(app) { screen = Screen.Chats }
+              SettingsScreen(app, openLicenses = { screen = Screen.Licenses }) { screen = Screen.Chats }
+            }
+            Screen.Licenses -> {
+              BackHandler { screen = Screen.Settings }
+              LicensesScreen { screen = Screen.Settings }
             }
           }
         }

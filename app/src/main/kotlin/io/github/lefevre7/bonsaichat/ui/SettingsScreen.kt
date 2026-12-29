@@ -47,7 +47,7 @@ import io.github.lefevre7.bonsaichat.util.MemoryInfo
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(app: BonsaiApp, back: () -> Unit) {
+fun SettingsScreen(app: BonsaiApp, openLicenses: () -> Unit = {}, back: () -> Unit) {
   val c = LocalContext.current
   val s by app.settings.state.collectAsState()
   val dbVersion by app.db.version.collectAsState()
@@ -123,6 +123,11 @@ fun SettingsScreen(app: BonsaiApp, back: () -> Unit) {
            style = MaterialTheme.typography.bodySmall)
       Text("Engine: PrismML's llama.cpp (prism-b12397-30256a2), CPU. The GPU (Vulkan) is off: it crashed on the Adreno 660.",
            style = MaterialTheme.typography.bodySmall)
+
+      Section("About")
+      Text("Bonsai Chat ${remember { appVersion(c) }}, free and open source under the Apache License 2.0. " +
+           "Source code: ${OpenSourceNotices.SOURCE}", style = MaterialTheme.typography.bodySmall)
+      OutlinedButton(onClick = openLicenses) { Text("Open-source licenses") }
     }
   }
 }

@@ -5,13 +5,16 @@ import android.app.NotificationManager
 import android.os.SystemClock
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.rule.GrantPermissionRule
@@ -65,6 +68,16 @@ class AppDeviceTest {
     compose.onNodeWithText("Delete chat").performScrollTo().performClick()
     compose.onNode(hasText("Delete") and hasAnyAncestor(isDialog())).performClick()
     assertNull(app.db.chat(id))
+  }
+
+  @Test
+  fun settingsShowsTheOpenSourceLicenses() {
+    compose.onNodeWithContentDescription("Settings").performClick()
+    compose.onNodeWithText("Open-source licenses").performScrollTo().performClick()
+    compose.onNodeWithText("llama.cpp").assertIsDisplayed()
+    compose.onNodeWithTag("license:llama.cpp").performClick()
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Permission is hereby granted, free of charge", substring = true))
+    compose.onNodeWithText("Permission is hereby granted, free of charge", substring = true).assertIsDisplayed()
   }
 
   @Test
