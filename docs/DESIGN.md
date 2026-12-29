@@ -1,0 +1,202 @@
+# Bonsai Chat: design
+
+Version 0.1.1, 2026-12-29. This is the initial design document: how the app is built and why. For the owner's decisions see `docs/PLAN.md` (answers 1–34); for what each version does see `docs/APP.md` and `CHANGELOG.md`; for measurements see `docs/RESULTS.md`.
+
+## 1. What it is
+
+An Android app for chatting with PrismML's Ternary Bonsai 2 language models (2B or 4B) entirely on the phone. Nothing leaves the phone except the model downloads.
+
+- **Who it's for:** the owner, and other people's phones too (`AGENTS.md`). So the app reads each phone's memory and CPU instead of assuming the owner's Galaxy S21 FE.
+- **What it does:**
+  - chats that start at 8K tokens of context (8,192) and grow to 32K (32,768), then 100K (100,000);
+  - a 4-bit KV cache by default (the model's memory of the chat, explained in section 6);
+  - pictures and text or PDF files in messages;
+  - optional thinking;
+  - answers keep being written in the background.
+- **Not in scope (for now):** the GPU, since Vulkan crashed on the Adreno 660 (answer 33A); speculative drafting; cloud anything; accounts.
+
+### Constraints that shaped the design
+
+- **Offline build.** Gradle runs with `--offline` and uses only libraries already in this Mac's cache. That's why the app uses Android's own SQLite, PDF reader and image decoding, and its own small Markdown renderer.
+- **Models as published.** The app uses PrismML's GGUF files at pinned commits, each checked by sha256. Nothing is requantized or retrained.
+- **One engine, PrismML's llama.cpp fork** (release `prism-b12397-30256a2`). It is the only engine that runs Bonsai's ternary PQ2_0 weights.
+- **Phones have little memory.** A Galaxy S21 FE has 5,365 MB of RAM, of which Android typically lets an app use 1.5–2.5 GB. Memory decides most of the engine settings (section 6).
+
+## 2. Architecture
+
+```
+ ┌──────────────────────────── app process ────────────────────────────┐
+ │  MainActivity ── Compose screens: ChatList, Chat, Models, Settings   │
+ │        │ reads StateFlows, calls methods                             │
+ │        ▼                                                             │
+ │  BonsaiApp (Application): one of each ──────────────────────────┐    │
+ │    Db (SQLite)   SettingsStore (prefs)   ModelStore (files)     │    │
+ │    EngineManager ── one worker thread, one turn at a time       │    │
+ │        │ Llm interface                                          │    │
+ │        ▼                                                        │    │
+ │    NativeEngine (Kotlin) ── JNI ── native/jni.cpp               │    │
+ │        ▼                                                        │    │
+ │    native/engine.cpp ── PrismML llama.cpp + libmtmd (CPU)       │    │
+ │                                                                 │    │
+ │  ChatService: foreground service + notification + wake lock ◄───┘    │
+ └──────────────────────────────────────────────────────────────────────┘
+```
+
+| Part | File | Job |
+|---|---|---|
+| App object | `BonsaiApp.kt` | Creates the database, settings, model store and engine manager once. Knows whether a screen is visible. |
+| Screens | `MainActivity.kt`, `ui/*.kt` | Compose UI; "Share to Bonsai Chat" intents. Screens call the app object and watch its StateFlows. |
+| Chat format | `engine/ChatFormat.kt` | Bonsai 2's ChatML format, matching the template inside PrismML's GGUF. Escapes control strings in user text. |
+| Engine manager | `engine/EngineManager.kt` | Runs turns, loads models and chats, grows the context, re-reads chats, summarizes, estimates memory (`MemoryPlan`). |
+| Engine interface | `engine/Llm.kt` | Everything the manager needs from an engine. `NativeEngine` is the real one; tests use a fake. |
+| Native engine | `engine/NativeEngine.kt`, `native/engine.cpp`, `native/jni.cpp` | A thin C++ layer over llama.cpp: load, read text or pictures, write, save/load memory, grow. |
+| Storage | `data/Db.kt`, `data/Settings.kt`, `data/Models.kt` | Chats and messages, settings, model files (download, resume, import, sha256). |
+| Device helpers | `util/Device.kt`, `util/Media.kt` | Big CPU cores, free memory, pictures and PDFs. |
+| Background | `ChatService.kt` | Keeps answers and downloads alive when the app isn't on screen, with a Stop button. |
+
+**Why one process.** The plan considered a separate engine process. The app instead keeps the engine in its own process, kept alive by the foreground service. Every message and each chat's memory file is saved as soon as it exists, so a crash loses at most the answer being written.
+
+## 3. A chat turn
+
+The model's "memory" of a chat is llama.cpp's state: the KV cache of the full-attention layers plus the fixed-size state of the linear-attention (Gated DeltaNet) layers. The app appends to it turn by turn instead of re-reading the whole chat:
+
+1. **Load** the chat's model and context if they aren't loaded, and its memory file `files/chats/<id>.state` if there is one. Without a memory file (deleted to save space, or a failed turn), the chat is re-read from its saved messages. The message being sent is left out of that re-read, because step 2 reads it.
+2. **Read the user turn**: `<|im_start|>user\n…<|im_end|>\n`, with the system prompt before the first turn. Each picture is one media marker (`<__media__>`), and attached files are quoted above the question.
+3. **Snapshot**: save the memory to `files/chats/<id>.snap`.
+4. **Answer prefix**: `<|im_start|>assistant\n<think>\n\n</think>\n\n` with thinking off, or `…<think>\n` with thinking on.
+5. **Write**, with PrismML's sampler settings (thinking off: temperature 0.7, top-p 0.8, top-k 20, presence penalty 1.5; on: 1.0, 0.95, 20, 1.0).
+6. **History form**: restore the snapshot and append `<|im_start|>assistant\n{answer}<|im_end|>\n`. That is how the GGUF template renders past turns: no thinking, no think tags. So the model's memory always equals what re-reading the chat would give, and thinking doesn't use up context.
+7. **Save** the memory file, the answer, and its numbers (tokens, speeds, time to first token, context used).
+
+User text, file contents and answers go through `ChatFormat.clean()`: a zero-width space breaks `<|`, `|>` and the media marker, so typed text can't act as a control token or a picture slot.
+
+## 4. Context growth
+
+Chats start at 8K tokens and grow to 32K, then 100K (owner's answer 12).
+
+- **Before reading:** if the question plus the pictures' tokens plus 300 tokens of room won't fit, the context grows to the smallest size that fits.
+- **While writing:** if the answer fills the context, it grows and writing goes on where it stopped.
+- **Memory check:** growing needs the cache's extra memory plus 0.4 MB per 1,000 tokens of working memory. It must be under 80% of the memory Android reports as available. Example: 2B, 4-bit, 8K → 32K needs (3,456 bytes × 24,576 tokens) / 10⁶ = 84.9 MB of cache plus 9.8 MB, about 94 MB.
+- **When it can't grow:** the app says why and offers a new chat that starts with the model's summary of this one (answer 27A).
+
+**How growing works.** llama.cpp can't resize a context. The engine copies the chat's state out (`llama_state_seq_get_data`), makes a bigger context, and copies the state in.
+
+That copy doesn't include the last token's *logits*: the model's scores for every possible next token, which writing samples from. This llama.cpp keeps no logits in any saved state. In 0.1.0, writing right after a grow made llama.cpp abort the app ("invalid logits id -1"). 0.1.1 keeps a copy of the last logits across the grow, and the first token after it is sampled from that copy. The Mac engine check and the on-device engine test both fill a 1K context mid-answer, grow it to 4K, and check that the count goes on from where it stopped.
+
+**Pictures and positions.** A Qwen-VL picture fills 512 cache cells but moves the model's position only by its grid size (M-RoPE). On the Mac, a chat with one picture had position 225 but 693 cells in use. The app therefore counts cells (`n_tokens`) for "context used" and for growing, and stores that count with the chat. It sets the count again after loading a memory file, since llama.cpp only knows the position.
+
+## 5. Storage
+
+### Files (app-private storage)
+
+| Path | What |
+|---|---|
+| `files/models/*.gguf` | Model and image-reader files (2B: 517 MB + 365 MB; 4B: 1,275 MB + 367 MB). Downloads write `<name>.part` first. |
+| `files/chats/<id>.state` | Each chat's memory after its last answer. Never deleted automatically; Settings lists sizes and has "Delete chat". |
+| `files/chats/<id>.snap` | The snapshot during a turn. |
+| `files/images/*.jpg` | Pictures in messages, at most 1,536 pixels on the longest side. |
+| `cache/camera/` | Camera photos before they're imported (shared through a FileProvider). |
+| `shared_prefs/settings.xml` | Settings. |
+
+Uninstalling an app deletes all of its private storage. Bonsai Chat and Bonsai Bench each keep their own copies of the model files.
+
+### Database `chats.db`, version 1
+
+- `chats`: `id, title, model, kv_k, kv_v, n_ctx, think, system, created, updated, n_past` (`n_past` holds cache cells in use).
+- `messages`: `id, chat_id, role (user | assistant | note), text, thinking, images (JSON list of paths), files (JSON list of {name, text, note}), stats (JSON), created`, plus the index `messages_chat (chat_id, id)`.
+
+A schema change must raise the version and add an `onUpgrade` step. The instrumented test `DataDeviceTest.chatDatabaseVersion1Schema` pins version 1, the way StockSignal's migration test pins its schema.
+
+### Model files
+
+- Downloads come from Hugging Face at pinned commits, or from a computer on the same Wi-Fi.
+- An interrupted download resumes with an HTTP Range request. The bytes already there are hashed first.
+- A finished file is kept only if its size and sha256 match PrismML's. Import (a file already on the phone) applies the same check.
+- Stop cancels the download's own coroutine; the `.part` file stays for a later resume.
+
+## 6. Memory
+
+**Terms.**
+- The *KV cache* stores each past token's keys and values for the full-attention layers.
+- A q4_0 number takes 18 bytes per 32 numbers (4.5 bits); q8_0 takes 34 bytes per 32.
+- Per token, the 2B stores 6 layers × 2 KV heads × 256 × 2 = 6,144 numbers: 3,456 bytes at 4-bit. The 4B stores 16,384 numbers: 9,216 bytes.
+- Example cache sizes at 100K: 345.6 MB for the 2B at 4-bit; 921.6 MB for the 4B.
+
+**Estimate (MB = 10⁶ bytes, `MemoryPlan`).**
+
+```
+weights × (1.25 with Faster) + KV cache + fixed state (2B 20, 4B 53) + 30
+  + 0.4 per 1,000 tokens + image reader (file + 150, if loaded) + 120
+```
+
+Example: 2B, Faster, 4-bit, 8K, no pictures: 646.6 + 28.3 + 20 + 30 + 3.3 + 120 = 848.2 MB. `MemoryPlanTest` checks six such cases worked out by hand.
+
+**Faster or Less memory** (answer 32A):
+- *Faster* rearranges the weights for the CPU when the model loads: 2.8× faster reading and 1.8× faster writing on the S21 FE, for about a quarter more weight memory.
+- *Auto*, the default, picks Faster when its estimate fits in 90% of the available memory (counting the memory of a model already loaded), otherwise Less memory. It says which and why.
+- The user's own choice always wins.
+
+**Engine settings for memory.**
+- 256-token batches and `n_outputs_max = 1`: only the last token's logits are ever read. Without it llama.cpp reserves logits for a whole batch, about 506 MiB on the 2B. The working buffer is 32 MiB at 8K.
+- Flash attention is on; it's needed for a quantized V cache.
+- Threads run on the big cores only: cores at 75% or more of the fastest core's top speed, 1 to 8 (`BigCores`). On the S21 FE that's the X1 and the three A78s.
+
+## 7. Threads
+
+- **Main thread:** Compose screens. They read the database on version changes and call the manager, which never blocks them.
+- **Engine thread:** `EngineManager` runs every turn, summary and release on one single-thread executor, so the engine is never used from two threads. Turns queue: a second chat waits ("Waiting: another chat is writing.").
+- **Downloads:** coroutines on `Dispatchers.IO`, one per file, tracked in a concurrent map.
+- **Screen updates:** the manager publishes `status`, `live` (the answer being written, at most about 12 updates a second), `busyChat`, `speedNote` and one-off `events` (notes, problems, "chat is full").
+- **Stop:** sets llama.cpp's abort flag. Writing stops after the current token and keeps what was written.
+- **Background:** the manager tells `ChatService` when work starts and ends. The service shows an ongoing notification with Stop and holds a partial wake lock (at most 3 hours). It ends when both the engine and the downloads are idle. If an answer finishes while no screen is visible, an "Answer ready" notification appears.
+
+## 8. Errors
+
+- **A failed turn:** the problem becomes a note in the chat and a message on screen; nothing crashes. The engine's memory may then hold half a turn, so the next turn reloads the chat's saved memory file (or re-reads the chat).
+- **A failed read:** the memory goes back to the last saved state. "Stopped while reading." or "Couldn't read that: …" is noted.
+- **Files that can't be read** (gone, no permission, damaged or password-protected PDFs, a full phone while importing) give a message instead of an exception.
+- **Downloads:** HTTP errors and checksum mismatches show on the Models screen; a bad file is deleted.
+
+## 9. Testing
+
+The kinds of tests StockSignal has, adapted. `AGENTS.md` says how to run them.
+
+| Kind | Where | What |
+|---|---|---|
+| JVM unit tests (JUnit 4) | `src/test/.../engine`, `data`, `util`, `ui` | Chat format, Markdown parser, catalog, memory plan. |
+| Parameterized | `MemoryPlanTest`, `BigCoresTest`, `SpeedModeTest` | Hand-worked memory estimates, big-core counts, Auto/Faster/Less memory. |
+| MockK | `EngineManagerTest`, `ChatServiceTest`, `ModelsScreenTest` | Turn order (`verifyOrder` on a spied fake engine), busy callbacks, stand-in stores and engines. |
+| Coroutine tests | `EngineManagerTest`, `ModelStoreTest` | `runTest`, test dispatchers for downloads, collected engine events. |
+| Robolectric | database, settings, media, service, screens | Android's real SQLite, preferences, graphics and notifications on the JVM. |
+| Compose UI tests (on the JVM) | `ui/*ScreenTest`, `MainActivityTest` | Every screen, including the Download-button regression and Delete chat. |
+| HTTP tests (MockWebServer) | `ModelStoreTest` | Download, checksum, resume (206), ignored range (200), 404, unreachable server, Stop mid-download. |
+| Integration (JVM, no mocks) | `integration/ChatFlowIntegrationTest` | A chat's whole life: two turns, restart, lost memory file, summary, delete. |
+| Opt-in live | `live/PinnedDownloadsLiveTest` | The pinned Hugging Face links still serve PrismML's files (first 1 KB each). |
+| Instrumented UI and service | `src/androidTest/AppDeviceTest` | The real app on a phone or emulator: Download button, Delete chat, notifications. |
+| Schema | `DataDeviceTest` | Database version 1's shape; PDF text with Android's reader. |
+| On-device engine and measurement (opt-in) | `EngineOnDeviceTest` | The real engine with the 2B: an answer, growing while writing, read/write speed and memory in logcat. |
+| Native | `native/engine_test.cpp` (`tools/build_llama.sh mac-test`) | The C++ engine on the Mac CPU: turns, growth (also mid-answer), memory files, thinking, a picture. |
+| Coverage | JaCoCo 0.8.13 | `jvmCoverageReport` (JVM tests) and `mergedDebugCoverageReport` (JVM plus instrumented), each with a verification task whose minimums only go up. |
+
+**Test helpers.**
+- `testutil/FakeLlm` follows the C++ engine's rules: it fills the context, stops, grows, and saves its memory as text. Tests can then check exactly what the model would have read.
+- `testutil/TestData` builds chats, pictures, small model files, and "downloaded" catalog models as sparse files.
+
+**The debug build is a separate app** (`io.github.lefevre7.bonsaichat.debug`, "Bonsai Chat (debug)"). Instrumented tests install and then uninstall the app they test, so they can never delete the real app's chats and models.
+
+## 10. Versions
+
+Semantic versioning (`AGENTS.md`); every change raises `versionCode` by 1:
+- **major:** breaks what people have, such as chats, memory files or settings, or removes a feature;
+- **minor:** a new feature or a change people will notice;
+- **patch:** fixes, tests, docs and internal changes.
+
+Test builds go to the phone as `build-out/serve/bonsai-chat-<version>.apk`, signed with the debug key so they sideload.
+
+## 11. Open questions and limits
+
+- **GPU:** Vulkan crashed on the Adreno 660 with every memory setting tried. Retry with a later llama.cpp (answer 33A).
+- **Drafting:** n-gram drafting gave +10% only when copying text; the 4B's draft layer isn't measured on a phone.
+- **Auto near the limit:** Auto decides at each turn. When free memory hovers right at the threshold, the mode can flip and the model reload between turns. That costs time, not correctness. A "stick with the loaded mode" rule would avoid it, but is not decided.
+- **Memory numbers on the phone:** the estimates are calibrated on the Mac and Bonsai Bench runs. The app's own numbers on the S21 FE (it should need about 480 MB less than Bonsai Bench) are still to be measured.
+- **Not yet tried on the phone:** camera, PDF, real growth to 32K and 100K, the summary, background notifications.

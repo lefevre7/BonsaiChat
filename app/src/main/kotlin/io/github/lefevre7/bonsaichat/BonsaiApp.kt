@@ -22,9 +22,9 @@ class BonsaiApp : Application() {
     db = Db(this)
     settings = SettingsStore(this)
     models = ModelStore(this)
-    engine = EngineManager(this, db, models, settings) { busy, title ->
+    engine = EngineManager(this, db, models, settings, onBusy = { busy, title ->
       if (busy) ChatService.start(this, title) else ChatService.idle(this, "engine")
-    }
+    })
   }
 
   companion object {

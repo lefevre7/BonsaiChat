@@ -109,10 +109,11 @@ fun ChatScreen(app: BonsaiApp, chatId: Long, shared: Attachments?, back: () -> U
 
   LaunchedEffect(chatId) {
     app.engine.events.collect { ev ->
+      // Snackbars wait their turn in their own coroutines, so the next event isn't held up.
       when (ev) {
         is EngineEvent.ContextFull -> if (ev.chatId == chatId) contextFull = true
-        is EngineEvent.Note -> snack.showSnackbar(ev.message)
-        is EngineEvent.Problem -> if (ev.chatId == chatId) snack.showSnackbar(ev.message)
+        is EngineEvent.Note -> launch { snack.showSnackbar(ev.message) }
+        is EngineEvent.Problem -> if (ev.chatId == chatId) launch { snack.showSnackbar(ev.message) }
       }
     }
   }

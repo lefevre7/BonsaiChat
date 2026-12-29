@@ -7,10 +7,14 @@ import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
@@ -69,10 +73,15 @@ data class Download(val file: String, val done: Long, val total: Long, val error
  * Model files on the phone: downloads from Hugging Face (or a computer on the same Wi-Fi),
  * imports from the phone's storage, deletion. Every file is checked against PrismML's sha256.
  */
-class ModelStore(private val c: Context) {
+class ModelStore(
+  private val c: Context,
+  dispatcher: CoroutineDispatcher = Dispatchers.IO,
+  /** The files import() accepts (tests pass small ones). */
+  private val known: List<ModelFile> = Catalog.models.flatMap { listOf(it.model, it.reader) },
+) {
   val dir = File(c.filesDir, "models").apply { mkdirs() }
-  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-  private val jobs = mutableMapOf<String, Job>()
+  private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+  private val jobs = ConcurrentHashMap<String, Job>()  // touched from the screen and from download threads
   private val _downloads = MutableStateFlow<Map<String, Download>>(emptyMap())
   val downloads: StateFlow<Map<String, Download>> = _downloads
   private val _version = MutableStateFlow(0)
@@ -91,10 +100,17 @@ class ModelStore(private val c: Context) {
     for (f in files) {
       if (jobs[f.name]?.isActive == true) continue
       onStart()
-      jobs[f.name] = scope.launch {
-        fetch(f, if (source.isBlank()) f.url else source.trimEnd('/') + "/" + f.name)
-        if (!busy) onIdle()
+      val job = scope.launch(start = CoroutineStart.LAZY) {
+        try {
+          fetch(f, if (source.isBlank()) f.url else source.trimEnd('/') + "/" + f.name)
+        } finally {
+          // Leave the list first: a download still in it counts as busy, and then onIdle never came.
+          jobs.remove(f.name)
+          if (!busy) onIdle()
+        }
       }
+      jobs[f.name] = job
+      job.start()
     }
   }
 
@@ -153,7 +169,9 @@ class ModelStore(private val c: Context) {
           val buf = ByteArray(1 shl 20)
           var done = part.length()
           var shown = 0L
-          while (scope.isActive) {
+          while (true) {
+            // This download's own job (Stop cancels it); the store's scope is never cancelled.
+            if (!currentCoroutineContext().isActive) return  // stopped: the part stays for a resume
             val n = input.read(buf)
             if (n < 0) break
             out.write(buf, 0, n)
@@ -180,29 +198,38 @@ class ModelStore(private val c: Context) {
     }
   }
 
-  /** Copies a file from the phone's storage; keeps it only if it is one of PrismML's files. */
+  /**
+   * Copies a file from the phone's storage; keeps it only if it is one of PrismML's files.
+   * Returns what happened, in words: a file that can't be read or a full phone is a message, not a crash.
+   */
   fun import(uri: Uri): String {
     val tmp = File(dir, "import.part")
-    val digest = MessageDigest.getInstance("SHA-256")
-    c.contentResolver.openInputStream(uri)?.use { input ->
-      tmp.outputStream().use { out ->
-        val buf = ByteArray(1 shl 20)
-        while (true) {
-          val n = input.read(buf)
-          if (n < 0) break
-          out.write(buf, 0, n)
-          digest.update(buf, 0, n)
+    return try {
+      val digest = MessageDigest.getInstance("SHA-256")
+      val input = c.contentResolver.openInputStream(uri) ?: return "couldn't open the file"
+      input.use {
+        tmp.outputStream().use { out ->
+          val buf = ByteArray(1 shl 20)
+          while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            out.write(buf, 0, n)
+            digest.update(buf, 0, n)
+          }
         }
       }
-    } ?: return "couldn't open the file"
-    val sha = digest.digest().joinToString("") { "%02x".format(it) }
-    val match = Catalog.models.flatMap { listOf(it.model, it.reader) }.firstOrNull { it.sha256 == sha && it.bytes == tmp.length() }
-    if (match == null) {
+      val sha = digest.digest().joinToString("") { "%02x".format(it) }
+      val match = known.firstOrNull { it.sha256 == sha && it.bytes == tmp.length() }
+      if (match == null) {
+        tmp.delete()
+        return "not one of PrismML's Bonsai 2 files this app knows (checked by sha256)"
+      }
+      tmp.renameTo(file(match))
+      _version.value++
+      "imported ${match.name}"
+    } catch (e: Exception) {
       tmp.delete()
-      return "not one of PrismML's Bonsai 2 files this app knows (checked by sha256)"
+      "couldn't import the file: ${e.message ?: e.toString()}"
     }
-    tmp.renameTo(file(match))
-    _version.value++
-    return "imported ${match.name}"
   }
 }

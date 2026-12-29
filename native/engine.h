@@ -104,6 +104,11 @@ class Engine {
   int n_past_ = 0;
   int n_tokens_ = 0;
   std::string type_k_ = "q4_0", type_v_ = "q4_0";
+  // The context holds logits for its last token (after a read or a written token).
+  bool has_logits_ = false;
+  // The last token's logits carried across grow_context(): a new context has none, and the
+  // app grows the context in the middle of an answer. The next generate() samples from them.
+  std::vector<float> carried_logits_;
   std::atomic<bool> cancel_{false};
   Stats stats_;
   std::string error_;

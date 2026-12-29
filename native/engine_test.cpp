@@ -3,6 +3,7 @@
 //   assistant turn as the chat template renders history (no thinking) -> save.
 //
 //   engine_test MODEL.gguf MMPROJ.gguf IMAGE.png WORKDIR
+#include <cctype>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
@@ -34,6 +35,23 @@ static int failures = 0;
 static void check(bool ok, const std::string& what) {
   std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
   if (!ok) ++failures;
+}
+
+// The last whole number in s (or -1), and whether t holds the next numbers of a count that stopped in s.
+static int last_number(const std::string& s) {
+  int n = -1;
+  size_t i = 0;
+  while (i < s.size()) {
+    if (isdigit(static_cast<unsigned char>(s[i]))) {
+      size_t j = i;
+      while (j < s.size() && isdigit(static_cast<unsigned char>(s[j]))) ++j;
+      if (j < s.size()) n = std::stoi(s.substr(i, j - i));  // a number cut off at the very end doesn't count
+      i = j;
+    } else {
+      ++i;
+    }
+  }
+  return n;
 }
 
 struct Turn {
@@ -108,6 +126,30 @@ int main(int argc, char** argv) {
 
   Turn t5 = ask(e, work, false, "Is 17 a prime number? Think it through, then answer yes or no.", true, 1500);
   check(!t5.thinking.empty() && (t5.answer.find("es") != std::string::npos), "thinking on: thinks, then answers yes");
+
+  // Growing while writing: the answer fills the context, the context grows, and writing goes on
+  // where it stopped (the app does this when an answer outgrows 8K or 32K).
+  {
+    check(e.new_context(1024, "q4_0", "q4_0"), "1K context for the grow-while-writing check");
+    e.eval_text(user_turn("You are a helpful assistant.", true,
+                          "Count from 1 to 500, one number per line, with nothing else.") + gen_prompt(false));
+    bonsai::Sampling s;
+    s.seed = 1;
+    s.presence_penalty = 0.0f;  // counting repeats digits and line breaks
+    std::string before, after;
+    bool ok1 = e.generate(s, 3000, [&](const std::string& p) { before += p; return true; });
+    check(!ok1 && e.n_tokens() == e.n_ctx(), "writing stops when the 1K context is full (" + e.error() + ", cells " +
+                                                std::to_string(e.n_tokens()) + ")");
+    int stopped_at = last_number(before);
+    check(e.grow_context(4096) && e.n_ctx() == 4096, "grow 1K -> 4K in the middle of the answer");
+    bool ok2 = e.generate(s, 200, [&](const std::string& p) { after += p; return true; });
+    int wrote = e.stats().gen_tokens;
+    std::printf("  the count stopped at %d; after growing it went on with: %s\n", stopped_at,
+                trim(after.substr(0, 60)).c_str());
+    check(ok2 && wrote >= 100, "keeps writing after growing (" + std::to_string(wrote) + " tokens)");
+    check(stopped_at > 0 && after.find(std::to_string(stopped_at + 2)) != std::string::npos,
+          "the count goes on from where it stopped (" + std::to_string(stopped_at + 2) + " is there)");
+  }
 
   // Image: raw RGB file written by the test script (width, height in the name).
   std::ifstream f(image, std::ios::binary);

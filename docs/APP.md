@@ -1,6 +1,31 @@
-# Bonsai Chat 0.1.0 (2026-12-29)
+# Bonsai Chat (current version: 0.1.1, 2026-12-29)
 
-The first build of the app. It follows `docs/PLAN.md` (owner's answers 1–34). The notes below explain how it works and where it differs from the plan.
+What the app does, how a turn works, and where it differs from `docs/PLAN.md` (owner's answers 1–34). `docs/DESIGN.md` has the design; `CHANGELOG.md` lists every version.
+
+## 0.1.1 (2026-12-29)
+
+A patch release. Full list in `CHANGELOG.md`.
+- **The owner's two reports:**
+  - the home screen's **Download a model** works;
+  - Settings has **Delete chat**, which asks first and deletes the whole chat, instead of "Delete memory".
+- **Bugs the new tests found:**
+  - the app crashed when an answer filled the chat's context (the engine lost the last token's logits when it grew);
+  - every chat's first message was read twice;
+  - Stop didn't stop a download;
+  - the download notification and wake lock stayed on after a download finished;
+  - unreadable files (such as a password-protected PDF) crashed the app;
+  - a failed turn left a half-written memory for the next one;
+  - "This chat is full" came about 4 seconds late;
+  - the New chat dialog didn't scroll on short screens;
+  - a deleted model's row could still say "on the phone".
+- **Tests:** 157 JVM tests and 7 instrumented tests (there were none), plus an opt-in engine test and an opt-in live test.
+  - JVM coverage: 88.9% of lines (1,351 of 1,519) and 66.3% of branches (860 of 1,298).
+  - JVM and instrumented together: 89.4% of lines and 67.0% of branches.
+- **The debug build is a separate app** (`io.github.lefevre7.bonsaichat.debug`). Instrumented tests install and uninstall only that one.
+- **Emulator check** (4GB_Ram, API 36): all 8 instrumented tests pass, including the engine test with the 2B.
+  - The 2B loaded in 1.3 s, read at 62.7 tok/s and wrote at 52.7 tok/s, using 977 MB.
+  - A second run while Gradle was busy on the Mac: 26.4 and 13.7 tok/s, 1,104 MB.
+  - These are emulator numbers, not the phone's.
 
 ## What it does
 
@@ -19,7 +44,7 @@ The first build of the app. It follows `docs/PLAN.md` (owner's answers 1–34). 
   - The image reader loads the first time a chat has a picture. It can be turned off in Settings.
 - **Files:** .txt, .md, code and PDF attachments. PDF text uses Android's own reader: built in from Android 15, or on 12–14 with Google's "S extension" 13.
 - **Thinking:** off by default, with a Think switch per chat. The thinking text folds away under each answer.
-- **Chat memory:** every chat saves its memory (KV cache plus linear-attention state) to `files/chats/<id>.state` after each answer, so it reopens without re-reading. These files are never deleted automatically. Settings shows their sizes, with delete buttons, and warns below 1 GB of free storage.
+- **Chat memory:** every chat saves its memory (KV cache plus linear-attention state) to `files/chats/<id>.state` after each answer, so it reopens without re-reading. These files are never deleted automatically. Settings shows their sizes, with a Delete chat button for each (since 0.1.1; it asks first), and warns below 1 GB of free storage.
 - **Background:** answers, long reads and downloads keep running with a notification that has a Stop button. A second notification appears when an answer finishes while the app is in the background.
 - **Settings:**
   - samplers (PrismML's values by default, a slider and number box each, separate sets for thinking on and off);
@@ -30,16 +55,16 @@ The first build of the app. It follows `docs/PLAN.md` (owner's answers 1–34). 
   - speed or memory.
 - **Under each answer:** written tokens, reading and writing speed, time to first token, and context used. Tap the answer for memory and mode details.
 
-## How a turn works
+## How a turn works (0.1.0, still true)
 
 The engine is `native/engine.cpp`, a thin C++ layer over PrismML's llama.cpp and libmtmd, reached through `native/jni.cpp`. A turn runs on one background thread (`EngineManager.kt`):
-1. Load the chat's model and context, and its memory file if there is one. With no memory file, the chat is re-read from its saved text, pictures and files.
+1. Load the chat's model and context, and its memory file if there is one. With no memory file, the chat is re-read from its saved text, pictures and files, without the message being sent (0.1.1: before, that message was read twice).
 2. Append the user turn in Bonsai's chat format (`ChatFormat.kt`, matching the template inside PrismML's GGUF).
 3. Save a snapshot, append the answering prefix (`<think>\n\n</think>\n\n` with thinking off), and write.
 4. Restore the snapshot and append the answer as the template renders history: no thinking and no think tags. The model's memory then matches what re-reading the chat would give, and thinking doesn't use up context.
 5. Save the chat's memory file.
 
-## Findings while building it
+## Findings while building 0.1.0
 
 - **About 480 MB saved:** llama.cpp reserves logits for a whole batch unless told otherwise. On the 2B that's 512 × 248,320 × 4 bytes, the ~506 MiB "compute buffer" in Bonsai Bench's runs. The engine sets `n_outputs_max = 1` (only the last token's logits are read) and uses 256-token batches.
   - The 2B's working buffer is 32 MiB at 8K and 44 MiB at 32K, instead of 513 and 537 MiB.
@@ -77,4 +102,7 @@ JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ./gradle
 
 The APK is `app/build/outputs/apk/release/app-release.apk`; copy it to `build-out/serve/bonsai-chat-<version>.apk` for the phone.
 
-0.1.0: sha256 `924acf2cfa361d516687b04ad60d0088673c3910345c55bc1f4015f7739ccb38`, 29,070,144 bytes.
+- 0.1.1: sha256 `f79aa3435fa22119a84070415a8340c17f9d9696d31eaf80b60349eaf18503cc`, 29,084,272 bytes.
+- 0.1.0: sha256 `924acf2cfa361d516687b04ad60d0088673c3910345c55bc1f4015f7739ccb38`, 29,070,144 bytes (moved to `build-out/old-apks/`).
+
+Tests: see `AGENTS.md` ("Run the tests").

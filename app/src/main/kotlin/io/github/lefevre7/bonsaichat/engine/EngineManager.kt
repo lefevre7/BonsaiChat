@@ -17,6 +17,7 @@ import io.github.lefevre7.bonsaichat.util.Media
 import io.github.lefevre7.bonsaichat.util.MemoryInfo
 import io.github.lefevre7.bonsaichat.util.TextFile
 import java.io.File
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import kotlin.random.Random
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -63,9 +64,14 @@ class EngineManager(
   private val models: ModelStore,
   private val settings: SettingsStore,
   private val onBusy: (Boolean, String) -> Unit,
+  // Tests pass a fake engine, a same-thread executor and fixed memory numbers.
+  private val newEngine: () -> Llm = { NativeEngine.open(app.applicationInfo.nativeLibraryDir) },
+  private val worker: Executor = Executors.newSingleThreadExecutor { r -> Thread(r, "bonsai-engine") },
+  private val availableMb: () -> Long = { MemoryInfo.availableMb(app) },
+  private val appMemoryMb: () -> Long = { MemoryInfo.appPssMb() },
+  private val threads: Int = BigCores.count,
 ) {
-  private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "bonsai-engine").apply { priority = Thread.NORM_PRIORITY } }
-  private var engine: NativeEngine? = null
+  private var engine: Llm? = null
   private var loadedModel = ""
   private var loadedFaster = false
   private var loadedChat = -1L
@@ -83,10 +89,6 @@ class EngineManager(
   /** Which speed mode the loaded model uses, and why (owner's answer 32A). */
   val speedNote: StateFlow<String> = _speedNote
 
-  init {
-    NativeEngine.nInitBackends(app.applicationInfo.nativeLibraryDir)
-  }
-
   fun stop() {
     engine?.cancel()
   }
@@ -99,6 +101,7 @@ class EngineManager(
       try {
         block()
       } catch (t: Throwable) {
+        loadedChat = -1L  // the engine's memory may hold half a turn: the next turn reloads the saved one
         val msg = t.message ?: t.toString()
         if (chatId > 0) runCatching { db.addMessage(Message(0, chatId, "note", "Problem: $msg")) }
         _events.tryEmit(EngineEvent.Problem(chatId, msg))
@@ -115,7 +118,7 @@ class EngineManager(
   // ------------------------------------------------------------------ loading
 
   private fun decideFaster(m: ModelInfo, chat: Chat, s: AppSettings): Boolean {
-    val avail = MemoryInfo.availableMb(app) + currentEngineMb()
+    val avail = availableMb() + currentEngineMb()
     return when (s.speedMode) {
       SpeedMode.FASTER -> true.also { _speedNote.value = "Faster (your setting)" }
       SpeedMode.LESS_MEMORY -> false.also { _speedNote.value = "Less memory (your setting)" }
@@ -135,8 +138,11 @@ class EngineManager(
     return MemoryPlan.estimateMb(m, loadedFaster, "q4_0", "q4_0", e.nCtx.coerceAtLeast(8192), e.imageTokens > 0).toLong()
   }
 
-  /** Makes sure the engine holds this chat's model, context and memory. */
-  private fun ensureChat(chat: Chat, s: AppSettings): NativeEngine {
+  /**
+   * Makes sure the engine holds this chat's model, context and memory. [newMessage] is the user
+   * message the current turn is about to read; a re-read of the chat leaves it out.
+   */
+  private fun ensureChat(chat: Chat, s: AppSettings, newMessage: Long = -1L): Llm {
     val m = Catalog.byId(chat.modelId) ?: error("unknown model ${chat.modelId}")
     if (!models.hasModel(m)) error("${m.title} isn't downloaded")
     val faster = decideFaster(m, chat, s)
@@ -146,8 +152,8 @@ class EngineManager(
       e?.close()
       engine = null
       loadedChat = -1L
-      e = NativeEngine()
-      if (!e.loadModel(models.file(m.model).path, BigCores.count, faster)) {
+      e = newEngine()
+      if (!e.loadModel(models.file(m.model).path, threads, faster)) {
         val err = e.error
         e.close()
         error("couldn't load ${m.title}: $err")
@@ -163,14 +169,14 @@ class EngineManager(
       val state = db.stateFile(chat.id)
       val restored = state.exists() && e.loadState(state.path)
       if (restored && chat.nPast > 0) e.nTokens = chat.nPast  // cells in use, recorded after each turn
-      if (!restored && db.messages(chat.id).any { it.role == "user" }) reread(e, chat, s)
+      if (!restored && db.messages(chat.id).any { it.role == "user" && it.id != newMessage }) reread(e, chat, s, newMessage)
     }
     return e
   }
 
   /** Re-reads a chat whose memory file is missing (deleted to save space, or another model setting). */
-  private fun reread(e: NativeEngine, chat: Chat, s: AppSettings) {
-    val msgs = db.messages(chat.id).filter { it.role == "user" || it.role == "assistant" }
+  private fun reread(e: Llm, chat: Chat, s: AppSettings, skip: Long) {
+    val msgs = db.messages(chat.id).filter { (it.role == "user" || it.role == "assistant") && it.id != skip }
     var first = true
     for ((i, m) in msgs.withIndex()) {
       _status.value = "Re-reading the chat (${i + 1}/${msgs.size})…"
@@ -190,7 +196,7 @@ class EngineManager(
     e.saveState(db.stateFile(chat.id).path)
   }
 
-  private fun ensureReader(e: NativeEngine, chat: Chat, tokens: Int) {
+  private fun ensureReader(e: Llm, chat: Chat, tokens: Int) {
     if (e.imageTokens == tokens) return
     val m = Catalog.byId(chat.modelId)!!
     if (!models.has(m.reader)) error("${m.title}'s image reader isn't downloaded (Models screen)")
@@ -200,18 +206,18 @@ class EngineManager(
 
   private fun userContent(text: String, files: List<TextFile>, images: Int): String = buildString {
     for (f in files) append("File: ${f.name}\n```\n").append(ChatFormat.clean(f.text)).append("\n```\n\n")
-    repeat(images) { append(NativeEngine.marker) }
+    repeat(images) { append(ChatFormat.MEDIA_MARKER) }
     if (images > 0) append("\n")
     append(ChatFormat.clean(text))
   }
 
   /** Grows the chat's context to the next size if the phone has room (owner's answer 12). */
-  private fun grow(e: NativeEngine, chat: Chat, needTokens: Int): Chat? {
+  private fun grow(e: Llm, chat: Chat, needTokens: Int): Chat? {
     val m = Catalog.byId(chat.modelId)!!
     val next = MemoryPlan.sizes.firstOrNull { it > chat.nCtx && it >= e.nTokens + needTokens } ?: return null
     val extra = MemoryPlan.kvMb(m, chat.kvK, chat.kvV, next) - MemoryPlan.kvMb(m, chat.kvK, chat.kvV, chat.nCtx) +
       (next - chat.nCtx) / 1000.0 * 0.4
-    val avail = MemoryInfo.availableMb(app)
+    val avail = availableMb()
     if (extra > avail * 0.8) {
       _events.tryEmit(EngineEvent.Note("Not enough free memory to grow to ${next / 1024}K (needs about ${extra.toLong()} MB more, $avail MB available)."))
       return null
@@ -232,11 +238,11 @@ class EngineManager(
     var chat = db.chat(chatId) ?: return
     val s = settings.state.value
     val first = db.messages(chatId).none { it.role == "user" }
-    db.addMessage(Message(0, chatId, "user", text, images = imageFiles.map { it.path }, files = files))
+    val messageId = db.addMessage(Message(0, chatId, "user", text, images = imageFiles.map { it.path }, files = files))
     if (first && chat.title.isBlank()) {
       db.updateChat(chatId, ContentValues().apply { put("title", text.ifBlank { files.firstOrNull()?.name ?: "Picture" }.take(60)) })
     }
-    val e = ensureChat(chat, s)
+    val e = ensureChat(chat, s, messageId)
     val useImages = imageFiles.isNotEmpty() && s.imageReader
     val images = if (useImages) imageFiles.mapNotNull { Media.rgb(it) } else emptyList()
     val imageTokens = if (fineDetail) 1024 else s.imageTokens
@@ -261,7 +267,11 @@ class EngineManager(
     if (!okRead) {
       // The memory may hold part of the turn: go back to the last saved state.
       val state = db.stateFile(chatId)
-      if (state.exists() && e.loadState(state.path)) e.nTokens = db.chat(chatId)?.nPast ?: e.nTokens else e.clear()
+      if (state.exists() && e.loadState(state.path)) e.nTokens = db.chat(chatId)?.nPast ?: e.nTokens
+      else {
+        e.clear()
+        loadedChat = -1L  // the next turn re-reads the chat from its messages
+      }
       db.addMessage(Message(0, chatId, "note", if (read.cancelled || e.error == "stopped") "Stopped while reading." else "Couldn't read that: ${e.error}"))
       return
     }
@@ -325,7 +335,7 @@ class EngineManager(
       .put("model", chat.modelId).put("kv", KvChoice.of(chat.kvK, chat.kvV).label)
       .put("speed_mode", if (loadedFaster) "Faster" else "Less memory")
       .put("images", images.size).put("image_tokens", if (useImages) imageTokens else 0)
-      .put("app_memory_mb", MemoryInfo.appPssMb())
+      .put("app_memory_mb", appMemoryMb())
       .put("stopped", stopped).put("hit_limit", written >= maxTokens)
     db.addMessage(Message(0, chatId, "assistant", answer.ifBlank { if (stopped) "(stopped)" else "" }, thinking, stats = stats))
     db.updateChat(chatId, ContentValues().apply { put("n_past", e.nTokens) })  // cells in use

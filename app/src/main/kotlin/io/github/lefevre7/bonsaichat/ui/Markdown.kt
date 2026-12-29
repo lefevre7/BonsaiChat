@@ -69,7 +69,7 @@ fun Markdown(text: String, modifier: Modifier = Modifier) {
   }
 }
 
-private sealed class Block {
+internal sealed class Block {
   data class Code(val lang: String, val code: String) : Block()
   data class Heading(val level: Int, val text: String) : Block()
   data class Item(val bullet: String, val text: String, val indent: Int) : Block()
@@ -80,7 +80,7 @@ private sealed class Block {
 private val numbered = Regex("^(\\s*)(\\d+)[.)]\\s+(.*)$")
 private val bulleted = Regex("^(\\s*)[-*•]\\s+(.*)$")
 
-private fun parse(text: String): List<Block> {
+internal fun parse(text: String): List<Block> {
   val out = mutableListOf<Block>()
   val lines = text.lines()
   var i = 0
@@ -135,7 +135,7 @@ private fun parse(text: String): List<Block> {
 }
 
 /** **bold**, *italic*, `code`. */
-private fun inline(s: String): AnnotatedString = buildAnnotatedString {
+internal fun inline(s: String): AnnotatedString = buildAnnotatedString {
   var i = 0
   while (i < s.length) {
     when {

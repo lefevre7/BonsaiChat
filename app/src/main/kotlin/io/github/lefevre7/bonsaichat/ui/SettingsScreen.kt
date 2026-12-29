@@ -51,6 +51,16 @@ fun SettingsScreen(app: BonsaiApp, back: () -> Unit) {
   val c = LocalContext.current
   val s by app.settings.state.collectAsState()
   val dbVersion by app.db.version.collectAsState()
+  var toDelete by remember { mutableStateOf<io.github.lefevre7.bonsaichat.data.Chat?>(null) }
+  toDelete?.let { chat ->
+    androidx.compose.material3.AlertDialog(
+      onDismissRequest = { toDelete = null },
+      title = { Text("Delete this chat?") },
+      text = { Text("\"${chat.title.ifBlank { "New chat" }}\", its pictures and its memory file are deleted for good.") },
+      confirmButton = { TextButton(onClick = { app.engine.forgetChat(chat.id); app.db.deleteChat(chat.id); toDelete = null }) { Text("Delete") } },
+      dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Cancel") } },
+    )
+  }
   Scaffold(topBar = {
     TopAppBar(title = { Text("Settings") },
               navigationIcon = { IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } })
@@ -99,13 +109,12 @@ fun SettingsScreen(app: BonsaiApp, back: () -> Unit) {
       val total = remember(dbVersion) { app.db.totalMemoryBytes() }
       val free = MemoryInfo.freeStorageMb(c)
       Text("Chat memory files: ${total / 1_000_000} MB in all. Free storage: $free MB.")
-      if (free < 1000) Text("Storage is low. Delete some chats' memory files below (their text stays; they're re-read when opened).",
-                            color = MaterialTheme.colorScheme.error)
+      if (free < 1000) Text("Storage is low. Delete some chats below to free space.", color = MaterialTheme.colorScheme.error)
       for (chat in remember(dbVersion) { app.db.chats() }) {
         val b = app.db.memoryBytes(chat.id)
         if (b > 0) Row(verticalAlignment = Alignment.CenterVertically) {
           Text("${chat.title.ifBlank { "New chat" }.take(30)}: ${b / 1_000_000} MB", modifier = Modifier.weight(1f))
-          TextButton(onClick = { app.engine.forgetChat(chat.id); app.db.deleteMemory(chat.id) }) { Text("Delete memory") }
+          TextButton(onClick = { toDelete = chat }) { Text("Delete chat") }
         }
       }
 

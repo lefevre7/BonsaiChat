@@ -15,6 +15,9 @@ package io.github.lefevre7.bonsaichat.engine
 object ChatFormat {
   const val DEFAULT_SYSTEM = "You are a helpful assistant."
 
+  /** libmtmd's default media marker (mtmd_default_marker()): one per picture in a user turn. */
+  const val MEDIA_MARKER = "<__media__>"
+
   fun userTurn(system: String?, first: Boolean, content: String): String = buildString {
     if (first && !system.isNullOrBlank()) append("<|im_start|>system\n").append(clean(system)).append("<|im_end|>\n")
     append("<|im_start|>user\n").append(content).append("<|im_end|>\n")
@@ -43,5 +46,5 @@ object ChatFormat {
    */
   fun clean(text: String): String =
     text.replace("<|", "<​|").replace("|>", "|​>")
-      .replace(NativeEngine.marker, NativeEngine.marker.replace("<", "<​"))
+      .replace(MEDIA_MARKER, MEDIA_MARKER.replace("<", "<​"))
 }

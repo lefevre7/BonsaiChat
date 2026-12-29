@@ -85,8 +85,13 @@ object Media {
       if (it.moveToFirst()) it.getString(0) else null
     } ?: uri.lastPathSegment ?: "file"
 
-  /** Reads a text or PDF attachment (owner's answer 19B). Text files are capped at 2 MB. */
-  fun readTextFile(c: Context, uri: Uri): TextFile? {
+  /**
+   * Reads a text or PDF attachment (owner's answer 19B). Text files are capped at 2 MB. Null when
+   * the file can't be read (gone, no permission, a damaged or password-protected PDF).
+   */
+  fun readTextFile(c: Context, uri: Uri): TextFile? = runCatching { readOrThrow(c, uri) }.getOrNull()
+
+  private fun readOrThrow(c: Context, uri: Uri): TextFile? {
     val name = displayName(c, uri)
     val type = c.contentResolver.getType(uri) ?: ""
     if (type == "application/pdf" || name.endsWith(".pdf", ignoreCase = true)) return readPdf(c, uri, name)

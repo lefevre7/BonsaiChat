@@ -41,6 +41,17 @@ size_t utf8_complete(const std::string& s) {
   return n;
 }
 
+// Picks the next token from saved logits, the way llama_sampler_sample() does from a context's.
+llama_token sample_from(llama_sampler* smpl, const std::vector<float>& logits) {
+  std::vector<llama_token_data> cur(logits.size());
+  for (size_t i = 0; i < logits.size(); ++i) cur[i] = llama_token_data{static_cast<llama_token>(i), logits[i], 0.0f};
+  llama_token_data_array arr{cur.data(), cur.size(), -1, false};
+  llama_sampler_apply(smpl, &arr);
+  llama_token tok = arr.data[arr.selected].id;
+  llama_sampler_accept(smpl, tok);
+  return tok;
+}
+
 }  // namespace
 
 Engine::~Engine() {
@@ -108,6 +119,8 @@ bool Engine::new_context(int n_ctx, const std::string& type_k, const std::string
   type_v_ = type_v;
   n_past_ = 0;
   n_tokens_ = 0;
+  has_logits_ = false;
+  carried_logits_.clear();
   return true;
 }
 
@@ -146,6 +159,8 @@ int Engine::count_tokens(const std::string& text) const {
 bool Engine::decode_tokens(const std::vector<int32_t>& tokens, bool logits_last) {
   llama_batch_ext* b = llama_batch_ext_init(ctx_);
   if (!b) return fail("could not make a batch");
+  has_logits_ = false;
+  carried_logits_.clear();
   const int n_batch = kBatch;
   size_t i = 0;
   bool ok = true;
@@ -174,6 +189,7 @@ bool Engine::decode_tokens(const std::vector<int32_t>& tokens, bool logits_last)
     n_tokens_ += added;
   }
   llama_batch_ext_free(b);
+  if (ok && logits_last) has_logits_ = true;
   return ok;
 }
 
@@ -214,7 +230,9 @@ bool Engine::eval_with_images(const std::string& text, const std::vector<int>& w
       ok = fail("the context is full");
     } else {
       llama_pos new_n_past = n_past_;
+      carried_logits_.clear();
       r = mtmd_helper_eval_chunks(mtmd_, ctx_, chunks, n_past_, 0, kBatch, true, &new_n_past);
+      has_logits_ = r == 0;
       if (r != 0) ok = fail(cancel_ ? "stopped" : "could not read the images");
       n_past_ = static_cast<int>(new_n_past);
       if (r == 0) n_tokens_ += static_cast<int>(n_tokens);
@@ -229,6 +247,8 @@ bool Engine::eval_with_images(const std::string& text, const std::vector<int>& w
 
 bool Engine::generate(const Sampling& s, int max_tokens, const std::function<bool(const std::string&)>& on_piece) {
   if (!ctx_) return fail("no context");
+  // llama.cpp aborts the app when asked to sample with no logits; say so instead.
+  if (!has_logits_ && carried_logits_.empty()) return fail("nothing to write from: read something first");
   cancel_ = false;
   stats_.gen_tokens = 0;
   stats_.gen_ms = 0;
@@ -260,7 +280,13 @@ bool Engine::generate(const Sampling& s, int max_tokens, const std::function<boo
       ok = fail("the context is full");
       break;
     }
-    llama_token tok = llama_sampler_sample(smpl, ctx_, -1);
+    llama_token tok;
+    if (!carried_logits_.empty()) {  // the first token after grow_context()
+      tok = sample_from(smpl, carried_logits_);
+      carried_logits_.clear();
+    } else {
+      tok = llama_sampler_sample(smpl, ctx_, -1);
+    }
     if (i == 0) stats_.first_token_ms = now_ms() - t0;
     if (llama_vocab_is_eog(vocab, tok)) break;
     char buf[256];
@@ -294,6 +320,8 @@ bool Engine::save_state(const std::string& path) {
 bool Engine::load_state(const std::string& path) {
   if (!ctx_) return fail("no context");
   llama_memory_clear(llama_get_memory(ctx_), true);
+  has_logits_ = false;
+  carried_logits_.clear();
   llama_token dummy[1];
   size_t count = 0;
   size_t n = llama_state_seq_load_file(ctx_, path.c_str(), 0, dummy, 1, &count);
@@ -312,10 +340,21 @@ bool Engine::grow_context(int new_n_ctx) {
   size_t size = llama_state_seq_get_size(ctx_, 0);
   std::vector<uint8_t> buf(size);
   if (llama_state_seq_get_data(ctx_, buf.data(), size, 0) == 0) return fail("could not copy the chat memory");
+  // The saved state has no logits (this llama.cpp keeps none in any state), but generate()
+  // needs the last token's when the app grows the context in the middle of an answer:
+  // without them llama.cpp aborts ("invalid logits id -1"). Keep a copy for it.
+  std::vector<float> logits;
+  if (has_logits_) {
+    const float* lg = llama_get_logits_ith(ctx_, -1);
+    if (lg) logits.assign(lg, lg + llama_vocab_n_tokens(llama_model_get_vocab(model_)));
+  } else {
+    logits = std::move(carried_logits_);  // grown twice before writing again
+  }
   int keep = n_past_;
   int keep_tokens = n_tokens_;
   if (!new_context(new_n_ctx, type_k_, type_v_)) return false;
   if (llama_state_seq_set_data(ctx_, buf.data(), size, 0) == 0) return fail("could not restore the chat memory");
+  carried_logits_ = std::move(logits);
   n_past_ = keep;
   n_tokens_ = keep_tokens;
   return true;
@@ -323,6 +362,8 @@ bool Engine::grow_context(int new_n_ctx) {
 
 void Engine::clear() {
   if (ctx_) llama_memory_clear(llama_get_memory(ctx_), true);
+  has_logits_ = false;
+  carried_logits_.clear();
   n_past_ = 0;
   n_tokens_ = 0;
 }

@@ -9,7 +9,7 @@
 
     <application
         android:name=".BonsaiApp"
-        android:label="Bonsai Chat"
+        android:label="${appLabel}"
         android:icon="@drawable/ic_launcher"
         android:largeHeap="true"
         android:networkSecurityConfig="@xml/network_security_config"

@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
@@ -71,8 +73,7 @@ fun ChatListScreen(app: BonsaiApp, openChat: (Long) -> Unit, openModels: () -> U
              else "Tap New chat to start.")
         if (downloaded.isEmpty()) Button(onClick = openModels) { Text("Download a model") }
       }
-    }
-    LazyColumn(Modifier.padding(pad).fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
+    } else LazyColumn(Modifier.padding(pad).fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
                verticalArrangement = Arrangement.spacedBy(8.dp)) {
       items(chats, key = { it.id }) { chat ->
         Card(Modifier.fillMaxWidth().clickable { openChat(chat.id) }) {
@@ -118,7 +119,8 @@ fun NewChatDialog(app: BonsaiApp, ids: List<String>, last: String, defaultKv: Kv
     onDismissRequest = onDismiss,
     title = { Text("New chat") },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      // Scrolls on short screens and with large text, where the choices don't all fit.
+      Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Model", style = MaterialTheme.typography.labelLarge)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           for (id in ids) FilterChip(selected = model == id, onClick = { model = id }, label = { Text(Catalog.byId(id)?.title ?: id) })

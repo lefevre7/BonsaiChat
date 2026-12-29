@@ -25,41 +25,41 @@ data class EngineStats(
  * The C++ engine (native/engine.cpp) over PrismML's llama.cpp. Not thread-safe:
  * EngineManager uses it from one thread only.
  */
-class NativeEngine : AutoCloseable {
+class NativeEngine : Llm {
   private var h: Long = nCreate()
 
-  fun loadModel(path: String, threads: Int, repack: Boolean) = nLoadModel(h, path, threads, repack)
-  fun newContext(nCtx: Int, kvK: String, kvV: String) = nNewContext(h, nCtx, kvK, kvV)
-  fun loadImageReader(path: String, tokens: Int) = nLoadImageReader(h, path, tokens)
-  fun freeImageReader() = nFreeImageReader(h)
-  val imageTokens: Int get() = nImageTokens(h)
+  override fun loadModel(path: String, threads: Int, repack: Boolean) = nLoadModel(h, path, threads, repack)
+  override fun newContext(nCtx: Int, kvK: String, kvV: String) = nNewContext(h, nCtx, kvK, kvV)
+  override fun loadImageReader(path: String, tokens: Int) = nLoadImageReader(h, path, tokens)
+  override fun freeImageReader() = nFreeImageReader(h)
+  override val imageTokens: Int get() = nImageTokens(h)
 
-  fun evalText(text: String) = nEvalText(h, text.toByteArray(Charsets.UTF_8))
+  override fun evalText(text: String) = nEvalText(h, text.toByteArray(Charsets.UTF_8))
 
-  fun evalWithImages(text: String, images: List<RgbImage>) =
+  override fun evalWithImages(text: String, images: List<RgbImage>) =
     nEvalWithImages(h, text.toByteArray(Charsets.UTF_8), images.map { it.width }.toIntArray(),
                     images.map { it.height }.toIntArray(), images.map { it.rgb }.toTypedArray())
 
-  fun generate(s: SamplerSettings, maxTokens: Int, seed: Int, onText: (String) -> Boolean): Boolean =
+  override fun generate(s: SamplerSettings, maxTokens: Int, seed: Int, onText: (String) -> Boolean): Boolean =
     nGenerate(h, floatArrayOf(s.temperature, s.topP, s.minP, s.presencePenalty, s.repetitionPenalty),
               intArrayOf(s.topK, s.penaltyLastN, seed, maxTokens),
               PieceCallback { bytes -> onText(String(bytes, Charsets.UTF_8)) })
 
-  fun cancel() = nCancel(h)
-  fun saveState(path: String) = nSaveState(h, path)
-  fun loadState(path: String) = nLoadState(h, path)
-  fun growContext(nCtx: Int) = nGrowContext(h, nCtx)
-  fun clear() = nClear(h)
-  val nPast: Int get() = nNPast(h)
-  val nCtx: Int get() = nNCtx(h)
+  override fun cancel() = nCancel(h)
+  override fun saveState(path: String) = nSaveState(h, path)
+  override fun loadState(path: String) = nLoadState(h, path)
+  override fun growContext(nCtx: Int) = nGrowContext(h, nCtx)
+  override fun clear() = nClear(h)
+  override val nPast: Int get() = nNPast(h)
+  override val nCtx: Int get() = nNCtx(h)
   /** Cache cells in use (a picture fills 512 even though it moves the position less). */
-  var nTokens: Int
+  override var nTokens: Int
     get() = nNTokens(h)
     set(v) = nSetNTokens(h, v)
-  fun countTokens(text: String) = nCountTokens(h, text.toByteArray(Charsets.UTF_8))
-  val error: String get() = String(nError(h), Charsets.UTF_8)
+  override fun countTokens(text: String) = nCountTokens(h, text.toByteArray(Charsets.UTF_8))
+  override val error: String get() = String(nError(h), Charsets.UTF_8)
 
-  fun stats(): EngineStats {
+  override fun stats(): EngineStats {
     val v = nStats(h)
     return EngineStats(v[0].toInt(), v[1], v[2].toInt(), v[3], v[4], v[5] != 0.0, v[6] != 0.0)
   }
@@ -74,8 +74,20 @@ class NativeEngine : AutoCloseable {
       System.loadLibrary("bonsai_jni")
     }
 
-    /** llama.cpp's media marker: one per image in a turn's text. */
+    /** llama.cpp's media marker: one per image in a turn's text (ChatFormat.MEDIA_MARKER must match it). */
     val marker: String by lazy { String(nMarker(), Charsets.UTF_8) }
+
+    private var backendsReady = false
+
+    /** A new engine. The first call loads llama.cpp's CPU backends from the app's native library folder. */
+    @Synchronized
+    fun open(libDir: String): NativeEngine {
+      if (!backendsReady) {
+        nInitBackends(libDir)
+        backendsReady = true
+      }
+      return NativeEngine()
+    }
 
     @JvmStatic external fun nInitBackends(libDir: String)
     @JvmStatic external fun nCreate(): Long

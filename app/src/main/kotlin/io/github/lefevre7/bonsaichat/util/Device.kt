@@ -13,12 +13,16 @@ import java.io.File
 object BigCores {
   val count: Int by lazy {
     val n = Runtime.getRuntime().availableProcessors()
-    val freqs = (0 until n).map { i ->
+    countFrom((0 until n).map { i ->
       runCatching { File("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq").readText().trim().toLong() }
         .getOrDefault(-1L)
-    }
-    val top = freqs.maxOrNull() ?: -1L
-    if (top <= 0) maxOf(1, n / 2) else freqs.count { it >= top * 3 / 4 }.coerceIn(1, 8)
+    })
+  }
+
+  /** Cores at 75% or more of the top speed (1 to 8); half the cores when no speed can be read (-1). */
+  fun countFrom(maxFreqs: List<Long>): Int {
+    val top = maxFreqs.maxOrNull() ?: -1L
+    return if (top <= 0) maxOf(1, maxFreqs.size / 2) else maxFreqs.count { it >= top * 3 / 4 }.coerceIn(1, 8)
   }
 }
 

@@ -1,0 +1,96 @@
+package io.github.lefevre7.bonsaichat
+
+import android.Manifest
+import android.app.NotificationManager
+import android.os.SystemClock
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.rule.GrantPermissionRule
+import io.github.lefevre7.bonsaichat.data.KvChoice
+import org.junit.After
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.runner.RunWith
+
+/**
+ * The real app on a phone or emulator (the debug build, io.github.lefevre7.bonsaichat.debug,
+ * which starts with no models and no chats).
+ */
+@RunWith(AndroidJUnit4::class)
+class AppDeviceTest {
+  private val compose = createAndroidComposeRule<MainActivity>()
+
+  @get:Rule
+  val rules: RuleChain = RuleChain.outerRule(GrantPermissionRule.grant(Manifest.permission.POST_NOTIFICATIONS)).around(compose)
+
+  private val app: BonsaiApp get() = ApplicationProvider.getApplicationContext()
+
+  @After
+  fun cleanUp() {
+    for (c in app.db.chats()) app.db.deleteChat(c.id)
+  }
+
+  @Test
+  fun downloadAModelOpensTheModelsScreen() {
+    // The bug in 0.1.0: the empty chat list lay over this button and took the tap.
+    compose.onNodeWithText("Download a model").assertIsDisplayed().performClick()
+    compose.onNodeWithText("Import a file from the phone").performScrollTo().assertIsDisplayed()
+    compose.onNodeWithContentDescription("Back").performClick()
+    compose.onNodeWithText("Download a model").assertIsDisplayed()
+  }
+
+  @Test
+  fun deleteChatInSettingsAsksThenDeletesTheChat() {
+    val id = app.db.newChat("2b", KvChoice.Q4, "")
+    app.db.updateChat(id, android.content.ContentValues().apply { put("title", "Device chat") })
+    app.db.stateFile(id).writeBytes(ByteArray(3_000_000))  // a 3 MB memory file
+    compose.onNodeWithContentDescription("Settings").performClick()
+    compose.onNodeWithText("Device chat: 3 MB").performScrollTo().assertIsDisplayed()
+    compose.onNodeWithText("Delete chat").performScrollTo().performClick()
+    compose.onNode(hasText("Cancel") and hasAnyAncestor(isDialog())).performClick()
+    assertNotNull(app.db.chat(id))
+    compose.onNodeWithText("Delete chat").performScrollTo().performClick()
+    compose.onNode(hasText("Delete") and hasAnyAncestor(isDialog())).performClick()
+    assertNull(app.db.chat(id))
+  }
+
+  @Test
+  fun backgroundWorkShowsANotificationThatGoesAwayWhenIdle() {
+    val nm = app.getSystemService(NotificationManager::class.java)
+    ChatService.start(app, "Writing an answer")
+    waitFor { nm.activeNotifications.any { it.id == 1 } }
+    val n = nm.activeNotifications.first { it.id == 1 }.notification
+    assertTrue(n.extras.getCharSequence("android.text").toString() == "Writing an answer")
+    ChatService.idle(app, "engine")
+    waitFor { nm.activeNotifications.none { it.id == 1 } }
+  }
+
+  @Test
+  fun anAnswerReadyNotificationIsPosted() {
+    val nm = app.getSystemService(NotificationManager::class.java)
+    ChatService.answerReady(app, "Device chat")
+    waitFor { nm.activeNotifications.any { it.id == 2 } }
+    nm.cancel(2)
+  }
+
+  private fun waitFor(what: () -> Boolean) {
+    val end = SystemClock.elapsedRealtime() + 10_000
+    while (!what()) {
+      check(SystemClock.elapsedRealtime() < end) { "timed out" }
+      SystemClock.sleep(50)
+    }
+  }
+}

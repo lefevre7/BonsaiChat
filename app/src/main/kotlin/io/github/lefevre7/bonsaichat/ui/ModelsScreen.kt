@@ -89,7 +89,10 @@ fun ModelsScreen(app: BonsaiApp, back: () -> Unit) {
           Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(m.title, style = MaterialTheme.typography.titleMedium)
             Text(m.note, style = MaterialTheme.typography.bodySmall)
-            for (f in listOf(m.model, m.reader)) FileRow(app, f, downloads[f.name], if (f == m.reader) "Image reader" else "Model")
+            for (f in listOf(m.model, m.reader)) {
+              // Read here, where the store's version is watched: FileRow alone would keep an old answer.
+              FileRow(app, f, downloads[f.name], if (f == m.reader) "Image reader" else "Model", has = app.models.has(f))
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               if (!app.models.hasModel(m) || (settings.imageReader && !app.models.has(m.reader))) {
                 Button(onClick = { start(m, "") }) { Text("Download from Hugging Face") }
@@ -121,8 +124,7 @@ fun ModelsScreen(app: BonsaiApp, back: () -> Unit) {
 }
 
 @Composable
-private fun FileRow(app: BonsaiApp, f: ModelFile, d: io.github.lefevre7.bonsaichat.data.Download?, label: String) {
-  val has = app.models.has(f)
+private fun FileRow(app: BonsaiApp, f: ModelFile, d: io.github.lefevre7.bonsaichat.data.Download?, label: String, has: Boolean) {
   Column {
     Text("$label: ${f.name} · ${f.bytes / 1_000_000} MB · " + when {
       has -> "on the phone"
