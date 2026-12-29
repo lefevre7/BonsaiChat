@@ -1,6 +1,8 @@
 #!/bin/zsh
 # Builds PrismML's llama.cpp fork (release prism-b12397-30256a2) for the Mac and for Android.
-# Sources live in third_party/ (downloaded once, owner-approved 2026-12-28; not in git):
+# Runs on a Mac (zsh, the NDK's darwin-x86_64 tools). The Android NDK is r28c (28.2.13676358):
+# set ANDROID_NDK to its folder if it isn't ~/Library/Android/sdk/ndk/28.2.13676358.
+# Sources live in third_party/ (downloaded once, owner-approved 2026-12-28; not in git; README.md says how):
 #   third_party/downloads/llama.cpp-prism-b12397-30256a2.tar.gz  sha256 f6931b755fa70a0510266bcf0b3c714636b40ab2f12254d992c93bc1f0b9ac65
 #   third_party/downloads/Vulkan-Headers-vulkan-sdk-1.4.370.0.tar.gz sha256 e5c30210ffe513138552c12f5e3cc98224c9982df6ed93a4b7c76e7a8524ac1e
 # Nothing here downloads: the web UI, KleidiAI, OpenMP and SSL fetches are all off.
@@ -14,7 +16,8 @@
 set -euo pipefail
 ROOT=${0:A:h:h}
 L=$ROOT/third_party/llama.cpp
-N=~/Library/Android/sdk/ndk/28.2.13676358
+N=${ANDROID_NDK:-$HOME/Library/Android/sdk/ndk/28.2.13676358}
+export ANDROID_NDK=$N  # third_party/cmake/SPIRV-Headers reads it too
 COMMON=(-DCMAKE_BUILD_TYPE=Release -DLLAMA_OPENSSL=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF
         -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DGGML_OPENMP=OFF)
 
@@ -61,7 +64,11 @@ case ${1:-} in
     ls -la $J
     ;;
   mac-test)
-    # The engine's Mac check on the CPU (models/ and build-out/engine-test/test-photo-1280x960.rgb).
+    # The engine's Mac check on the CPU. Needs the 2B's two files in models/Ternary-Bonsai-2-2B-gguf/
+    # and the Mac build (mac). The test photo is bench/assets/test-photo.png as raw RGB (ffmpeg makes it).
+    mkdir -p $ROOT/build-out/engine-test
+    P=$ROOT/build-out/engine-test/test-photo-1280x960.rgb
+    [[ -f $P ]] || ffmpeg -loglevel error -i $ROOT/bench/assets/test-photo.png -f rawvideo -pix_fmt rgb24 $P
     clang++ -std=c++17 -O2 -Wall -I$L/include -I$L/ggml/include -I$L/tools/mtmd $ROOT/native/engine.cpp $ROOT/native/engine_test.cpp \
       -L$L/build-mac/bin -lllama -lmtmd -lggml -lggml-base -Wl,-rpath,$L/build-mac/bin -o $ROOT/build-out/engine-test/engine_test
     M=$ROOT/models/Ternary-Bonsai-2-2B-gguf

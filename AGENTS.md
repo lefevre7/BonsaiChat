@@ -8,7 +8,7 @@ An Android app for chatting with PrismML's Ternary Bonsai 2 (2B or 4B) on the ph
 - `docs/APP.md`: what the current version does;
 - `CHANGELOG.md`: every version.
 
-**Status (2026-12-29):** Bonsai Chat 0.1.1 (versionCode 2). It is checked on the Mac (engine), on the JVM (157 tests) and on the 4GB_Ram emulator (7 instrumented tests, plus the opt-in engine test). It has not been tried on the owner's phone yet.
+**Status (2026-12-29):** Bonsai Chat 0.1.2 (versionCode 3); the app is the same as 0.1.1. It is checked on the Mac (engine), on the JVM (157 tests) and on the 4GB_Ram emulator (7 instrumented tests, plus the opt-in engine test). It has not been tried on the owner's phone yet.
 
 ## Every change (each PR, or each commit to main)
 
@@ -51,7 +51,7 @@ Use Android Studio's Java for every Gradle command:
    - `tools/build_llama.sh android` builds llama.cpp for Android;
    - `tools/build_llama.sh strip` strips the libraries into `build-out/android-arm64`.
 
-   The script never downloads.
+   The script never downloads. Set `ANDROID_NDK` if the NDK isn't in `~/Library/Android/sdk/ndk/28.2.13676358`; `README.md` says where the sources come from.
 2. **The app:**
    - Release, for the phone: `./gradlew --no-daemon --offline assembleRelease` makes `app/build/outputs/apk/release/app-release.apk`. It's signed with the debug key so it sideloads; app id `io.github.lefevre7.bonsaichat`.
    - Debug: `./gradlew --no-daemon --offline assembleDebug` makes a separate app, `io.github.lefevre7.bonsaichat.debug` ("Bonsai Chat (debug)"), with coverage turned on. Tests use this one.
@@ -76,7 +76,7 @@ Use Android Studio's Java for every Gradle command:
 | Merged coverage and minimums | `./gradlew --offline mergedDebugCoverageVerification` (report: `app/build/reports/jacoco/mergedDebugCoverageReport/html/index.html`) | an emulator or phone |
 | Opt-in engine test with the 2B (speed in logcat, tag `BonsaiEngineTest`) | `adb push models/Ternary-Bonsai-2-2B-gguf/Ternary-Bonsai-2-2B-PQ2_0.gguf /data/local/tmp/bonsai-chat/`, then `./gradlew --offline connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.engine=true` | an emulator or phone with 1.5 GB free |
 | Opt-in live test: the pinned Hugging Face links (reads the first 1 KB of each of the 4 files) | `./gradlew --offline testDebugUnitTest -Pbonsai.live=true --tests '*LiveTest'` | internet; ask the owner first |
-| The C++ engine | `tools/build_llama.sh mac-test` | `models/` and the Mac build of llama.cpp |
+| The C++ engine | `tools/build_llama.sh mac-test` | the 2B's two files in `models/Ternary-Bonsai-2-2B-gguf/`, the Mac build of llama.cpp (`tools/build_llama.sh mac`), ffmpeg |
 
 **Where tests go.**
 - JVM tests live in `app/src/test/kotlin/…`, grouped by package (`engine`, `data`, `util`, `ui`, `integration`, `live`).
@@ -95,6 +95,7 @@ Use Android Studio's Java for every Gradle command:
   - `SPEED_TEST.md`: Bonsai Bench 0.2.0/0.2.1, the llama.cpp speed test for the phone;
   - `RESULTS.md`: measurements.
 - `CHANGELOG.md`: versions.
+- `LICENSE`: Apache License 2.0. `README.md` says how others build the app, and notes llama.cpp's MIT license and the models' own license.
 - `app/`: the Android app (Kotlin, Compose, Android's own SQLite).
   - The engine is used from one thread in `engine/EngineManager.kt`, through the `engine/Llm.kt` interface.
   - The chat format is in `engine/ChatFormat.kt`.

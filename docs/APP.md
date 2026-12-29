@@ -1,6 +1,15 @@
-# Bonsai Chat (current version: 0.1.1, 2026-12-29)
+# Bonsai Chat (current version: 0.1.2, 2026-12-29)
 
 What the app does, how a turn works, and where it differs from `docs/PLAN.md` (owner's answers 1–34). `docs/DESIGN.md` has the design; `CHANGELOG.md` lists every version.
+
+## 0.1.2 (2026-12-29)
+
+The app is the same as 0.1.1. The repository gained:
+- the Apache 2.0 license;
+- build-from-source steps in the README;
+- build scripts that work outside this Mac's folders.
+
+`CHANGELOG.md` has the details.
 
 ## 0.1.1 (2026-12-29)
 

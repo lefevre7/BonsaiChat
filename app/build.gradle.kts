@@ -18,8 +18,8 @@ android {
         minSdk = 31
         targetSdk = 36
         // Bump both at every change (AGENTS.md): versionCode by 1, versionName by semver.
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.1.2"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // The on-device engine test needs the 2B on the phone and a few minutes: it runs only when asked for,

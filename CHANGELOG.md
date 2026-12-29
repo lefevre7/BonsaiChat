@@ -2,6 +2,19 @@
 
 Every change bumps the version (`AGENTS.md`): **major** when it breaks what people have or removes a feature, **minor** for a new feature or a change people will notice, **patch** for fixes, tests, docs and internal changes. `versionCode` goes up by 1 each time.
 
+## 0.1.2 (versionCode 3), 2026-12-29: patch
+
+The app itself is unchanged: a license, build instructions and build scripts others can use.
+- **License:** Apache License 2.0 (`LICENSE`, the verbatim text from apache.org). The README notes that the APK includes PrismML's llama.cpp fork, which is under the MIT License, and that the models have their own license.
+- **README:** how to build from source:
+  - what to install;
+  - where to get PrismML's llama.cpp fork and the Vulkan headers, with their checksums;
+  - the build steps;
+  - installing the APK and running the tests.
+- **Build scripts:**
+  - `tools/build_llama.sh` and the SPIR-V helper take the NDK's folder from `ANDROID_NDK`, so they no longer need this Mac's path;
+  - `mac-test` makes its raw test photo with ffmpeg (byte-identical to the one used so far) and its own output folder.
+
 ## 0.1.1 (versionCode 2), 2026-12-29: patch
 
 **Fixes.** The owner reported the first two; the tests added in this version found the rest.
