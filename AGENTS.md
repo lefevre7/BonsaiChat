@@ -45,4 +45,4 @@ An Android app for chatting with PrismML's Ternary Bonsai 2 (2B or 4B) on the ph
 - Weight repacking (on by default) roughly doubles CPU memory while loading: llama-bench peaked at about 1.16 GB for the 2B on the emulator. The speed test measures with and without it.
 - The NDK's glslc lacks `GL_EXT_integer_dot_product`. That may slow Vulkan's quantized matrix products; a newer glslc would be a new download.
 - llama.cpp warns that Qwen-VL models want at least 1,024 image tokens for grounding (pointing at things). 512 is fine for describing a picture.
-- On the Mac (Metal), a q4_0 KV cache made the 2B write at 5–30 tok/s instead of ~80 with f16 or q8_0; reading stayed at 150–1,500 tok/s. Check the phone's q4_0 vs q8_0 write speeds before making 4-bit the default.
+- Time speed runs only while the Mac's GPU is free. A q4_0 run that overlapped the loop study's 27B job looked 7× slower; with the GPU free, the 4B writes at 82.4 tok/s with q4_0 and 89.7 with f16. 8-bit keys with 4-bit values really is slow to read on Metal: about 52 tok/s at 100K.
