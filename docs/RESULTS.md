@@ -26,7 +26,7 @@
 
 **Speed: a correction.**
 - I first reported that q4_0 made the 2B write at 5–30 tok/s on Metal. That was wrong. The q4_0 run started at 15:39:55, a minute after the loop study's Qwen3.8-27B job (about 19 GB) took the GPU, and the Mac then went 41 of 42 GB into swap.
-- The 2B's writing speeds in this table come from that shared period, so they don't compare: f16 40.8, q8_0 75.8, q4_0 10.4, q4_0 + bias 31.1, mixed 35.3 tok/s overall. q8_0 is the only one that ran before the big job started.
+- The 2B's writing speeds in this table come from that shared period, so they don't compare: f16 40.8, q8_0 75.8, q4_0 10.4, q4_0 + bias 31.1, mixed 35.3 tok/s overall. Only f16 and q8_0 ran before the big job started, and f16's prompts overlapped my llama.cpp Android build.
 - With the GPU to itself, the 4B wrote at 89.7 tok/s with f16 and 82.4 with q4_0 (30 prompts each, 6,078 and 5,821 tokens). So q4_0 costs about 8% of writing speed on Metal.
 - One slowdown is real: 8-bit keys with 4-bit values read slowly on Metal even with the GPU free.
   - The 2B read 100K tokens at 52 tok/s with it, against about 300 with the others.
