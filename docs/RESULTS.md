@@ -70,3 +70,35 @@ PrismML's `Ternary-Bonsai-2-4B-PQ2_0-MTP-Q8_0.gguf`, with the same method as the
   - on Metal it reads several times slower.
 
   It needs its own phone measurement before it can be offered.
+
+## Phone speed test, first try (2026-12-28, Bonsai Bench 0.2.0, Galaxy S21 FE)
+
+Only the 2B files were on the phone. The suite ran 4 of its 29 steps; `bench/results/phone/result-20261228-210141.json` has everything.
+
+| Step | Reading (tok/s) | Writing (tok/s) | Peak memory (RSS) |
+|---|---:|---:|---:|
+| llama-bench, CPU (4 threads, 4-bit KV, weight repacking on) | 78.7 | 31.2 | 1,143 MB |
+| llama-bench, Vulkan (Adreno 660) | crashed after 1.2 s (signal 11, null pointer) | | |
+| llama-bench, CPU, repacking off | 27.8 | 16.9 | 687 MB |
+| llama-server, CPU, 8K context allocated, real 520-token prompt, repacking off | 25.3 | 16.6 | 769 MB (estimate before working memory: 565 MB) |
+| llama-bench, CPU, 8 threads | no result: it ran 28 minutes until the owner stopped it | | |
+
+For comparison, Google's LiteRT-LM on the same phone with our exact 2B file (2026-12-28, 256 tokens read, 64 written):
+
+| | Reading (tok/s) | Writing (tok/s) | Peak memory |
+|---|---:|---:|---:|
+| LiteRT-LM GPU | 224.8 | 10.3 | 1,140 MB |
+| LiteRT-LM CPU + YNNPACK | 22.8 | 6.7 | 1,186 MB |
+
+**What this shows:**
+- **CPU speed:**
+  - llama.cpp's CPU writes 3.0× faster than LiteRT-LM's GPU (31.2 vs 10.3 tok/s) and 4.7× faster than its CPU.
+  - It reads 3.5× faster than LiteRT-LM's CPU, but LiteRT-LM's GPU still reads 2.9× faster (224.8 vs 78.7).
+  - Example, a 1,000-token message with a 300-token answer: llama.cpp CPU 12.7 s + 9.6 s = 22.3 s, against LiteRT-LM GPU 4.4 s + 29.1 s = 33.6 s.
+- **Weight repacking** is worth it: 2.8× faster reading and 1.8× faster writing, for about 456 MB more peak memory.
+- **Vulkan** finds the Adreno 660 ("fp16: 1, int dot: 0, matrix cores: none") and loads, then crashes before the first result. There's no backtrace yet.
+- **8 threads** on the S21 FE's 4 big + 4 small cores stalled llama.cpp, whose threads spin while they wait for each other. The app must use only the big cores.
+- **Not measured:** 32K and 100K contexts, images, 8-bit and 16-bit KV, drafting, the 4B. The suite got stuck at step 5.
+- **Other notes:**
+  - The phone loaded the `android_armv8.2_2` CPU version (dotprod and fp16), as expected for a Snapdragon 888.
+  - Android also closed Bonsai Bench's screen process for "excessive CPU usage" in the background: the screen keeps polling while hidden.
