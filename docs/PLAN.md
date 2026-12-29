@@ -6,6 +6,7 @@
 - llama.cpp is built for the Mac and for Android (`tools/build_llama.sh`).
 - Bonsai Bench 0.2.0, the phone speed test, is built, checked on the emulator, and applied in `gemma-lab/bonsai2/android` with the loop study's OK. It's ready for the owner; `docs/SPEED_TEST.md` explains it.
 - The Mac quality test (`bench/mac/kv_quality.py`) is running. Results go to `bench/results/mac/`.
+- Phone, first try (0.2.0): llama.cpp on the CPU reads 78.7 and writes 31.2 tok/s (LiteRT-LM GPU: 224.8 / 10.3). Vulkan crashed and an 8-thread step stalled. 0.2.1 (2026-12-29) adds time limits, big cores only, its own CPU/GPU choice, and a Vulkan diagnosis.
 - No chat-app code yet. It waits for the phone numbers.
 
 ## Goal

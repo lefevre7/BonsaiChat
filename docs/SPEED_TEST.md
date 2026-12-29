@@ -1,4 +1,15 @@
-# Speed test on the phone: Bonsai Bench 0.2.0
+# Speed test on the phone: Bonsai Bench 0.2.0 and 0.2.1
+
+**0.2.1 (2026-12-29)** came after the first phone run (`docs/RESULTS.md`). There, Vulkan crashed while allocating the model's GPU buffer, and an 8-thread step stalled. What 0.2.1 changes:
+- every step gets a time limit;
+- threads come from the phone's big cores, plus one run pinned to them;
+- the test has its own CPU / GPU / Both choice;
+- big contexts run first;
+- 8-bit keys with 4-bit values is added;
+- a five-setting Vulkan diagnosis runs before any Vulkan step;
+- the screen doesn't poll while hidden.
+
+The changes are in `bench/bonsai-bench-0.2.1.patch` (against 0.2.0). The APK is `bonsai2/dist/bonsai-bench-0.2.1.apk`: sha256 `dc3b852d0a88d9391ed476eb9a23a2c7795aa50b17afcbb9ea622cadd4ec041a`, 66,582,746 bytes.
 
 The owner's answer 2A: measure llama.cpp on the phone before building the chat app.
 

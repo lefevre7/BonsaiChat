@@ -1,0 +1,589 @@
+diff -ruN -x jniLibs -x build -x .gradle -x local.properties -x *.png BonsaiChat/build-out/bench-staging/android/app/build.gradle.kts gemma-lab/bonsai2/android/app/build.gradle.kts
+--- BonsaiChat/build-out/bench-staging/android/app/build.gradle.kts	2026-12-28 15:27:12
++++ gemma-lab/bonsai2/android/app/build.gradle.kts	2026-12-29 08:35:43
+@@ -11,8 +11,8 @@
+         applicationId = "io.github.lefevre7.bonsaibench"
+         minSdk = 31
+         targetSdk = 36
+-        versionCode = 6
+-        versionName = "0.2.0"
++        versionCode = 7
++        versionName = "0.2.1"
+         ndk { abiFilters += "arm64-v8a" }
+     }
+ 
+diff -ruN -x jniLibs -x build -x .gradle -x local.properties -x *.png BonsaiChat/build-out/bench-staging/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/Llama.kt gemma-lab/bonsai2/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/Llama.kt
+--- BonsaiChat/build-out/bench-staging/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/Llama.kt	2026-12-28 15:42:43
++++ gemma-lab/bonsai2/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/Llama.kt	2026-12-29 08:25:18
+@@ -4,19 +4,31 @@
+ import android.util.Base64
+ import java.io.File
+ import java.net.HttpURLConnection
++import java.net.SocketTimeoutException
+ import java.net.URL
++import java.util.concurrent.TimeUnit
+ import org.json.JSONArray
+ import org.json.JSONObject
+ 
+ /**
+- * The llama.cpp speed test for Bonsai Chat (Bonsai Bench 0.2.0).
++ * The llama.cpp speed test for Bonsai Chat (Bonsai Bench 0.2.1).
+  *
+  * It runs llama.cpp's own tools from PrismML's fork (release prism-b12397-30256a2),
+  * shipped as lib*.so so Android extracts them as executables:
+  *  - llama-bench: reading (prompt) and writing speed with random tokens;
+  *  - llama-server on 127.0.0.1: memory with a context allocated at 8K, 32K or 100K,
+  *    real text, the image reader and drafting, with the server's own timings.
+- * Every step is its own saved run, so a stopped or crashed suite keeps what it did.
++ * Every step is its own saved run with a time limit, so a stuck, stopped or crashed
++ * step costs only itself.
++ *
++ * 0.2.1, after the first phone run:
++ *  - each step has a time limit, then it is stopped and the suite moves on;
++ *  - threads = the phone's big cores (8 threads on 4 big + 4 small cores stalled);
++ *  - CPU, Vulkan or both, chosen in the app;
++ *  - big contexts first;
++ *  - Vulkan is diagnosed first: its crash on the Adreno 660 was in allocating the
++ *    model's GPU buffer, so it tries smaller allocations and host memory, and the
++ *    rest of the Vulkan steps use the first setting that works.
+  */
+ class LlamaRunner(private val c: Context) {
+   private fun log(line: String) = Store.log(c, line)
+@@ -24,8 +36,12 @@
+   private val benchExe = File(libDir, "libllama_bench_exe.so")
+   private val serverExe = File(libDir, "libllama_server_exe.so")
+   private val port = 18095
+-  private val threads = 4
++  private val cores = BigCores.read()
+ 
++  /** Settings the Vulkan steps use once the diagnosis found a working one; null = Vulkan doesn't work. */
++  private var vkEnv: Map<String, String>? = null
++  private var vkTried = false
++
+   data class GgufModel(val model: File, val mmproj: File?)
+ 
+   /** Bonsai language-model files on the phone, smallest first, each with its image reader if present. */
+@@ -39,60 +55,76 @@
+ 
+   // ------------------------------------------------------------------ steps
+ 
+-  /** One step of the suite: which tool, which settings. */
++  /** One step of the suite: which tool, which settings, how long it may take. */
+   data class Step(
+-    val test: String,          // speed | threads | depth | alloc | image | draft
++    val test: String,            // speed | depth | alloc | image | draft
+     val model: File,
+     val mmproj: File?,
+     val gpu: Boolean,
+-    val kv: String,            // q4_0 | q8_0 | f16
+-    val ctx: Int = 8192,       // server steps
+-    val depth: Int = 0,        // bench depth steps
+-    val threads: Int = 4,
+-    val spec: String = "none", // draft steps
+-    val imageTokens: Int = 0,  // image steps
+-    val repack: Boolean = true, // llama.cpp copies CPU weights into a faster layout unless this is off
++    val kvK: String,             // q4_0 | q8_0 | f16
++    val kvV: String = kvK,
++    val ctx: Int = 8192,         // server steps
++    val depth: Int = 0,          // bench depth steps
++    val spec: String = "none",   // draft steps
++    val imageTokens: Int = 0,    // image steps
++    val repack: Boolean = true,  // llama.cpp copies CPU weights into a faster layout unless this is off
++    val pin: Boolean = false,    // threads pinned to the big cores
++    val limitS: Int = 600,       // the step is stopped after this many seconds
+   ) {
++    val kv: String get() = if (kvK == kvV) kvK else "$kvK keys/$kvV values"
+     val title: String
+       get() = buildString {
+         append("$test ${model.name.substringBefore(".gguf")} ${if (gpu) "Vulkan" else "CPU"} KV $kv")
+         if (test in setOf("alloc", "image", "draft")) append(" ctx ${ctx / 1024}K")
+         if (depth > 0) append(" after $depth tokens")
+-        if (threads != 4) append(" $threads threads")
+         if (spec != "none") append(" draft $spec")
+         if (imageTokens > 0) append(" image $imageTokens tokens")
+         if (!repack) append(" no repack")
++        if (pin) append(" pinned to big cores")
+       }
+   }
+ 
+-  /** The full suite: quick checks first, then memory at big contexts, drafting and long reads. */
+-  fun plan(quick: Boolean): List<Step> {
++  /** The suite for the chosen backends ("cpu", "gpu" or "both"): memory at big contexts first. */
++  fun plan(quick: Boolean, backends: String): List<Step> {
++    val useCpu = backends != "gpu"
++    val useGpu = backends != "cpu"
++    val sides = listOfNotNull(false.takeIf { useCpu }, true.takeIf { useGpu })
+     val out = mutableListOf<Step>()
+     for ((m, mm) in models()) {
+       val is4b = m.name.contains("4B")
+-      for (gpu in listOf(false, true)) out += Step("speed", m, mm, gpu, "q4_0")
++      for (gpu in sides) out += Step("speed", m, mm, gpu, "q4_0")
++      if (useCpu) out += Step("speed", m, mm, false, "q4_0", pin = true)
+       if (quick) {
+-        if (mm != null) out += Step("image", m, mm, false, "q4_0", imageTokens = 512)
++        if (mm != null) out += Step("image", m, mm, sides.first(), "q4_0", imageTokens = 512, limitS = 900)
+         continue
+       }
+-      out += Step("speed", m, mm, false, "q4_0", repack = false)
+-      out += Step("alloc", m, mm, false, "q4_0", ctx = 8192, repack = false)
+-      if (!is4b) out += Step("threads", m, mm, false, "q4_0", threads = 8)
+-      for (gpu in listOf(false, true)) {
+-        for (ctx in listOf(8192, 32768, 100000)) out += Step("alloc", m, mm, gpu, "q4_0", ctx = ctx)
+-        if (mm != null) for (t in listOf(512, 1024)) out += Step("image", m, mm, gpu, "q4_0", imageTokens = t)
++      for (gpu in sides) {
++        out += Step("alloc", m, mm, gpu, "q4_0", ctx = 8192, limitS = 600)
++        out += Step("alloc", m, mm, gpu, "q4_0", ctx = 32768, limitS = 900)
++        out += Step("alloc", m, mm, gpu, "q4_0", ctx = 100000, limitS = 1500)
+       }
+-      for (gpu in listOf(false, true)) {
++      if (mm != null) for (gpu in sides) for (t in listOf(512, 1024)) {
++        out += Step("image", m, mm, gpu, "q4_0", imageTokens = t, limitS = 900)
++      }
++      if (useCpu) {
++        out += Step("speed", m, mm, false, "q4_0", repack = false)
++        out += Step("alloc", m, mm, false, "q4_0", ctx = 8192, repack = false)
++      }
++      for (gpu in sides) {
+         out += Step("alloc", m, mm, gpu, "f16", ctx = 8192)
+-        for (ctx in listOf(8192, 32768)) out += Step("alloc", m, mm, gpu, "q8_0", ctx = ctx)
++        out += Step("alloc", m, mm, gpu, "q8_0", ctx = 8192)
++        out += Step("alloc", m, mm, gpu, "q8_0", ctx = 32768, limitS = 900)
++        out += Step("alloc", m, mm, gpu, "q8_0", "q4_0", ctx = 8192)
++        out += Step("alloc", m, mm, gpu, "q8_0", "q4_0", ctx = 32768, limitS = 900)
+       }
+-      for (gpu in listOf(false, true)) {
+-        out += Step("draft", m, mm, gpu, "q4_0", spec = "none")
+-        out += Step("draft", m, mm, gpu, "q4_0", spec = "ngram-mod")
+-        if (is4b) out += Step("draft", m, mm, gpu, "q4_0", spec = "draft-mtp")
++      for (gpu in sides) {
++        out += Step("draft", m, mm, gpu, "q4_0", spec = "none", limitS = 900)
++        out += Step("draft", m, mm, gpu, "q4_0", spec = "ngram-mod", limitS = 900)
++        if (is4b) out += Step("draft", m, mm, gpu, "q4_0", spec = "draft-mtp", limitS = 900)
+       }
+-      for (gpu in listOf(false, true)) out += Step("depth", m, mm, gpu, "q4_0", depth = if (is4b) 4096 else 8192)
+-      for (gpu in listOf(false, true)) out += Step("alloc", m, mm, gpu, "q8_0", ctx = 100000)
++      for (gpu in sides) out += Step("depth", m, mm, gpu, "q4_0", depth = if (is4b) 4096 else 8192, limitS = 1800)
++      // 8-bit KV at 100K is the step most likely to run out of memory: last for each model.
++      for (gpu in sides) out += Step("alloc", m, mm, gpu, "q8_0", ctx = 100000, limitS = 1500)
+     }
+     return out
+   }
+@@ -102,69 +134,136 @@
+       log("this APK has no llama.cpp tools")
+       return
+     }
+-    val steps = plan(job.optBoolean("quick"))
++    val backends = job.optString("backends", "both")
++    val steps = plan(job.optBoolean("quick"), backends)
+     if (steps.isEmpty()) {
+       log("no Bonsai .gguf files on the phone; download them from the Mac first")
+       return
+     }
+-    log("llama.cpp speed test: ${steps.size} steps")
+-    var vulkanFailures = 0
+-    var vulkanWorks = false
++    log("llama.cpp speed test: ${steps.size} steps, backends: $backends, ${cores.count} big cores " +
++        "(mask 0x${cores.mask.toString(16)}, top speeds ${cores.describe})")
+     for ((i, s) in steps.withIndex()) {
+-      if (s.gpu && !vulkanWorks && vulkanFailures >= 2) {
+-        log("(${i + 1}/${steps.size}) skipped: ${s.title} (Vulkan failed twice)")
+-        continue
+-      }
+-      log("(${i + 1}/${steps.size}) ${s.title}" + estimate(s))
+-      val run = runStep(s)
+       if (s.gpu) {
+-        val ok = run.has("decode_tok_s") || run.has("prefill_tok_s")
+-        if (ok) vulkanWorks = true else vulkanFailures++
++        if (!vkTried) diagnoseVulkan(s)
++        if (vkEnv == null) {
++          log("(${i + 1}/${steps.size}) skipped: ${s.title} (no Vulkan setting worked)")
++          continue
++        }
+       }
++      log("(${i + 1}/${steps.size}) ${s.title}" + estimate(s))
++      runStep(s, if (s.gpu) vkEnv!! else emptyMap())
+     }
+     log("llama.cpp speed test finished")
+   }
+ 
+-  /** My estimate of the step's memory, logged next to its title for comparison with the measurement. */
+-  private fun estimate(s: Step): String {
+-    if (s.test !in setOf("alloc", "image", "draft")) return ""
+-    val perToken = if (s.model.name.contains("4B")) 16_384 else 6_144   // KV numbers per token
+-    val bytesPer = when (s.kv) { "f16" -> 2.0; "q8_0" -> 34.0 / 32; else -> 18.0 / 32 }
+-    val kvMb = perToken * bytesPer * s.ctx / 1e6
+-    val fixedMb = if (s.model.name.contains("4B")) 53 else 20
+-    val readerMb = if (s.test == "image") (s.mmproj?.length() ?: 0) / 1e6 else 0.0
+-    val total = s.model.length() / 1e6 + readerMb + kvMb + fixedMb
+-    return " (estimate ${total.toLong()} MB before working memory: KV ${kvMb.toLong()} MB)"
++  // ------------------------------------------------------- Vulkan diagnosis
++
++  /**
++   * On the Adreno 660 (Bonsai Bench 0.2.0) llama-bench crashed inside
++   * ggml_backend_buft_alloc_buffer_n while loading the model's tensors into a Vulkan
++   * buffer. These settings shrink or move that allocation; the first that gives a
++   * result is used for every later Vulkan step.
++   */
++  private val vkVariants: List<kotlin.Pair<String, Map<String, String>>> = listOf(
++    "default" to emptyMap(),
++    "256 MB allocations" to mapOf(
++      "GGML_VK_FORCE_MAX_ALLOCATION_SIZE" to "268435456", "GGML_VK_SUBALLOCATION_BLOCK_SIZE" to "268435456"),
++    "256 MB allocations, no host-visible GPU memory" to mapOf(
++      "GGML_VK_FORCE_MAX_ALLOCATION_SIZE" to "268435456", "GGML_VK_SUBALLOCATION_BLOCK_SIZE" to "268435456",
++      "GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM" to "1"),
++    "host memory, 128 MB allocations" to mapOf(
++      "GGML_VK_PREFER_HOST_MEMORY" to "1", "GGML_VK_FORCE_MAX_ALLOCATION_SIZE" to "134217728",
++      "GGML_VK_SUBALLOCATION_BLOCK_SIZE" to "134217728", "GGML_VK_ALLOW_SYSMEM_FALLBACK" to "1"),
++    "most cautious: 64 MB allocations, no fp16, sysmem fallback" to mapOf(
++      "GGML_VK_FORCE_MAX_ALLOCATION_SIZE" to "67108864", "GGML_VK_SUBALLOCATION_BLOCK_SIZE" to "67108864",
++      "GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM" to "1", "GGML_VK_ALLOW_SYSMEM_FALLBACK" to "1",
++      "GGML_VK_DISABLE_F16" to "1"),
++  )
++
++  private fun diagnoseVulkan(first: Step) {
++    vkTried = true
++    log("Vulkan diagnosis: trying ${vkVariants.size} settings on ${first.model.name.substringBefore(".gguf")}")
++    for ((name, env) in vkVariants) {
++      val s = first.copy(test = "vulkan-diagnose", limitS = 150)
++      val run = baseRun(s).put("variant", name).put("env", JSONObject(env as Map<*, *>))
++      val t0 = System.nanoTime()
++      val args = mutableListOf(benchExe.path, "-m", s.model.path, "-p", "64", "-n", "16", "-r", "1",
++        "-t", cores.count.toString(), "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-o", "jsonl", "-v",
++        "-ngl", "99", "-dev", "Vulkan0")
++      run.put("command", args.drop(1).joinToString(" ") { it.substringAfterLast('/') })
++      try {
++        runTool(args, env, s.limitS, run) { out -> parseBench(out, run) }
++      } catch (t: Throwable) {
++        run.put("error", t.toString())
++      }
++      run.put("ended", Store.now()).put("seconds", (System.nanoTime() - t0) / 1e9)
++      Store.appendRun(c, run)
++      val ok = run.has("decode_tok_s") || run.has("prefill_tok_s")
++      log("  Vulkan, $name: " + if (ok) "works (read %.1f, write %.1f tok/s)".format(
++        run.optDouble("prefill_tok_s"), run.optDouble("decode_tok_s")) else failure(run))
++      DeviceInfo.recordNewExits(c)
++      if (ok) {
++        vkEnv = env
++        return
++      }
++    }
++    log("  no Vulkan setting worked; Vulkan steps are skipped")
+   }
+ 
++  private fun failure(run: JSONObject): String {
++    val exit = run.optInt("exit", 0)
++    return when {
++      run.optBoolean("timed_out") -> "timed out after ${run.optInt("limit_s")} s"
++      exit > 128 -> "crashed (signal ${exit - 128})"
++      run.has("error") -> "failed: ${run.optString("error").take(100)}"
++      else -> "no result (exit $exit)"
++    }
++  }
++
+   // --------------------------------------------------------------- one step
+ 
+   private fun baseRun(s: Step) = JSONObject()
+     .put("kind", "llama").put("test", s.test).put("model", s.model.name).put("mmproj", s.mmproj?.name ?: "")
+-    .put("backend", if (s.gpu) "Vulkan" else "CPU").put("kv", s.kv).put("threads", s.threads).put("repack", s.repack)
+-    .put("engine", "llama.cpp prism-b12397-30256a2").put("started", Store.now())
++    .put("backend", if (s.gpu) "Vulkan" else "CPU").put("kv", s.kv).put("kv_k", s.kvK).put("kv_v", s.kvV)
++    .put("threads", cores.count).put("pinned", s.pin).put("repack", s.repack).put("limit_s", s.limitS)
++    .put("engine", "llama.cpp prism-b12397-30256a2").put("app", "0.2.1").put("started", Store.now())
+ 
+   private fun devArgs(s: Step) = if (s.gpu) listOf("-ngl", "99", "-dev", "Vulkan0") else listOf("-ngl", "0", "-dev", "none")
+ 
+-  private fun runStep(s: Step): JSONObject {
++  /** My estimate of the step's memory, logged next to its title for comparison with the measurement. */
++  private fun estimate(s: Step): String {
++    if (s.test !in setOf("alloc", "image", "draft")) return ""
++    val perToken = if (s.model.name.contains("4B")) 16_384 else 6_144   // KV numbers per token (keys + values)
++    fun bytes(t: String) = when (t) { "f16" -> 2.0; "q8_0" -> 34.0 / 32; else -> 18.0 / 32 }
++    val kvMb = perToken / 2 * (bytes(s.kvK) + bytes(s.kvV)) * s.ctx / 1e6
++    val fixedMb = if (s.model.name.contains("4B")) 53 else 20
++    val readerMb = if (s.test == "image") (s.mmproj?.length() ?: 0) / 1e6 else 0.0
++    val total = s.model.length() / 1e6 + readerMb + kvMb + fixedMb
++    return " (estimate ${total.toLong()} MB before working memory: KV ${kvMb.toLong()} MB)"
++  }
++
++  private fun runStep(s: Step, env: Map<String, String>): JSONObject {
+     val t0 = System.nanoTime()
+     val run = baseRun(s)
++    if (env.isNotEmpty()) run.put("env", JSONObject(env as Map<*, *>))
+     try {
+-      if (s.test in setOf("speed", "threads", "depth")) benchStep(s, run) else serverStep(s, run)
++      if (s.test in setOf("speed", "depth")) benchStep(s, env, run) else serverStep(s, env, run)
+     } catch (t: Throwable) {
+       run.put("error", t.toString())
+-      log("  failed: $t")
+     }
+     run.put("ended", Store.now()).put("seconds", (System.nanoTime() - t0) / 1e9)
+     Store.appendRun(c, run)
++    summarize(run)
++    DeviceInfo.recordNewExits(c)
+     return run
+   }
+ 
+   /** Starts a tool through the shell so its own pid is known (exec keeps the pid). */
+-  private fun start(args: List<String>): kotlin.Pair<Process, Int?> {
++  private fun start(args: List<String>, env: Map<String, String>): kotlin.Pair<Process, Int?> {
+     val pb = ProcessBuilder(listOf("/system/bin/sh", "-c", "echo \$\$; exec \"\$0\" \"\$@\"") + args)
+       .directory(libDir).redirectErrorStream(true)
+     pb.environment()["LD_LIBRARY_PATH"] = libDir.path
++    pb.environment().putAll(env)
+     val proc = pb.start()
+     val pid = readLineRaw(proc)?.trim()?.toIntOrNull()
+     return kotlin.Pair(proc, pid)
+@@ -198,21 +297,24 @@
+     fun text(): String = synchronized(buf) { buf.takeLast(24_000).toString() }
+   }
+ 
+-  private fun benchStep(s: Step, run: JSONObject) {
+-    val args = mutableListOf(benchExe.path, "-m", s.model.path, "-p", "512", "-n", "128",
+-      "-r", if (s.depth > 0) "1" else "2", "-t", s.threads.toString(), "-fa", "on",
+-      "-ctk", s.kv, "-ctv", s.kv, "-o", "jsonl").apply { addAll(devArgs(s)) }
+-    if (s.depth > 0) args += listOf("-d", s.depth.toString())
+-    if (!s.repack) args += listOf("--repack", "0")
+-    run.put("command", args.drop(1).joinToString(" ") { it.substringAfterLast('/') })
+-    val (proc, pid) = start(args)
++  /** Runs a tool to its end or its time limit, with memory sampled; then parses its output. */
++  private fun runTool(args: List<String>, env: Map<String, String>, limitS: Int, run: JSONObject, parse: (String) -> Unit) {
++    val (proc, pid) = start(args, env)
+     val mem = MemSampler(c, pid).start()
+     val tail = Tail(proc)
+-    val exit = proc.waitFor()
++    val finished = proc.waitFor(limitS.toLong(), TimeUnit.SECONDS)
++    if (!finished) {
++      proc.destroy()
++      if (!proc.waitFor(5, TimeUnit.SECONDS)) proc.destroyForcibly()
++      run.put("timed_out", true).put("error", "timed out after $limitS s")
++    }
+     tail.thread.join(2000)
+-    val m = mem.stop()
+     val out = tail.text()
+-    run.put("exit", exit).put("memory", m).put("output", out)
++    run.put("exit", runCatching { proc.exitValue() }.getOrDefault(-1)).put("memory", mem.stop()).put("output", out)
++    parse(out)
++  }
++
++  private fun parseBench(out: String, run: JSONObject) {
+     for (line in out.lines()) {
+       if (!line.trim().startsWith("{")) continue
+       val j = runCatching { JSONObject(line.trim()) }.getOrNull() ?: continue
+@@ -220,12 +322,22 @@
+       if (j.optInt("n_prompt") > 0) run.put("prefill_tok_s", ts).put("depth", j.optInt("n_depth"))
+       if (j.optInt("n_gen") > 0) run.put("decode_tok_s", ts)
+     }
+-    summarize(run, exit)
+   }
+ 
+-  private fun serverStep(s: Step, run: JSONObject) {
++  private fun benchStep(s: Step, env: Map<String, String>, run: JSONObject) {
++    val args = mutableListOf(benchExe.path, "-m", s.model.path, "-p", "512", "-n", "128",
++      "-r", if (s.depth > 0) "1" else "2", "-t", cores.count.toString(), "-fa", "on",
++      "-ctk", s.kvK, "-ctv", s.kvV, "-o", "jsonl").apply { addAll(devArgs(s)) }
++    if (s.depth > 0) args += listOf("-d", s.depth.toString())
++    if (!s.repack) args += listOf("--repack", "0")
++    if (s.pin) args += listOf("-C", cores.mask.toString(16), "--cpu-strict", "1")
++    run.put("command", args.drop(1).joinToString(" ") { it.substringAfterLast('/') })
++    runTool(args, env, s.limitS, run) { out -> parseBench(out, run) }
++  }
++
++  private fun serverStep(s: Step, env: Map<String, String>, run: JSONObject) {
+     val args = mutableListOf(serverExe.path, "-m", s.model.path, "-c", s.ctx.toString(), "-np", "1",
+-      "-fa", "on", "-ctk", s.kv, "-ctv", s.kv, "-t", threads.toString(),
++      "-fa", "on", "-ctk", s.kvK, "-ctv", s.kvV, "-t", cores.count.toString(),
+       "--host", "127.0.0.1", "--port", port.toString(), "--no-webui").apply { addAll(devArgs(s)) }
+     if (s.test == "image" && s.mmproj != null) {
+       args += listOf("--mmproj", s.mmproj.path, "--image-min-tokens", s.imageTokens.toString(),
+@@ -238,36 +350,42 @@
+     }
+     run.put("ctx", s.ctx).put("spec", s.spec).put("image_tokens", s.imageTokens)
+     run.put("command", args.drop(1).joinToString(" ") { it.substringAfterLast('/') })
++    val deadline = System.nanoTime() + s.limitS * 1_000_000_000L
++    fun leftMs() = maxOf(1_000L, (deadline - System.nanoTime()) / 1_000_000)
+     val tStart = System.nanoTime()
+-    val (proc, pid) = start(args)
++    val (proc, pid) = start(args, env)
+     val mem = MemSampler(c, pid).start()
+     val tail = Tail(proc)
+     try {
+-      if (!waitHealthy(proc, 600)) {
+-        run.put("error", if (proc.isAlive) "server not ready after 600 s" else "server exited with ${proc.exitValue()}")
++      if (!waitHealthy(proc, deadline)) {
++        run.put("error", when {
++          !proc.isAlive -> "server exited with ${proc.exitValue()}"
++          else -> "server not ready within the step's ${s.limitS} s"
++        })
++        if (proc.isAlive) run.put("timed_out", true)
+       } else {
+         run.put("load_s", (System.nanoTime() - tStart) / 1e9)
+         when (s.test) {
+-          "alloc" -> request(run, "read", readMessages(), 64)
+-          "image" -> request(run, "image", imageMessages(), 48)
++          "alloc" -> request(run, "read", readMessages(), 64, leftMs())
++          "image" -> request(run, "image", imageMessages(), 48, leftMs())
+           "draft" -> {
+-            request(run, "copy", copyMessages(), 160)
+-            request(run, "story", storyMessages(), 160)
++            request(run, "copy", copyMessages(), 160, leftMs())
++            request(run, "story", storyMessages(), 160, leftMs())
+           }
+         }
+       }
++    } catch (e: SocketTimeoutException) {
++      run.put("timed_out", true).put("error", "timed out after ${s.limitS} s")
+     } finally {
+       proc.destroy()
+-      if (!proc.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) proc.destroyForcibly()
++      if (!proc.waitFor(10, TimeUnit.SECONDS)) proc.destroyForcibly()
+       tail.thread.join(2000)
+     }
+-    val m = mem.stop()
+-    run.put("exit", runCatching { proc.exitValue() }.getOrDefault(-1)).put("memory", m).put("output", tail.text())
+-    summarize(run, 0)
++    run.put("exit", runCatching { proc.exitValue() }.getOrDefault(-1)).put("memory", mem.stop()).put("output", tail.text())
+   }
+ 
+-  private fun waitHealthy(proc: Process, seconds: Int): Boolean {
+-    repeat(seconds * 2) {
++  private fun waitHealthy(proc: Process, deadline: Long): Boolean {
++    while (System.nanoTime() < deadline) {
+       if (!proc.isAlive) return false
+       val ok = runCatching {
+         val conn = URL("http://127.0.0.1:$port/health").openConnection() as HttpURLConnection
+@@ -282,14 +400,14 @@
+   }
+ 
+   /** One chat request; its timings go into run[name] and the first ones also into the top-level fields. */
+-  private fun request(run: JSONObject, name: String, messages: JSONArray, maxTokens: Int) {
++  private fun request(run: JSONObject, name: String, messages: JSONArray, maxTokens: Int, timeoutMs: Long) {
+     val body = JSONObject().put("messages", messages).put("max_tokens", maxTokens).put("temperature", 0)
+       .put("top_k", 1).put("seed", 1).put("chat_template_kwargs", JSONObject().put("enable_thinking", false))
+     val conn = URL("http://127.0.0.1:$port/v1/chat/completions").openConnection() as HttpURLConnection
+     conn.requestMethod = "POST"
+     conn.doOutput = true
+     conn.connectTimeout = 5_000
+-    conn.readTimeout = 3_600_000
++    conn.readTimeout = timeoutMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+     conn.setRequestProperty("Content-Type", "application/json")
+     val bytes = body.toString().toByteArray()
+     conn.setFixedLengthStreamingMode(bytes.size)
+@@ -315,7 +433,7 @@
+     }
+   }
+ 
+-  private fun summarize(run: JSONObject, exit: Int) {
++  private fun summarize(run: JSONObject) {
+     val m = run.optJSONObject("memory") ?: JSONObject()
+     val parts = mutableListOf<String>()
+     if (run.has("prefill_tok_s")) parts += "read %.1f tok/s".format(run.getDouble("prefill_tok_s"))
+@@ -325,8 +443,10 @@
+     if (run.has("load_s")) parts += "load %.1f s".format(run.getDouble("load_s"))
+     parts += "peak ${m.optLong("peak_rss_mb")} MB RSS / ${m.optLong("peak_pss_mb")} MB PSS"
+     if (m.optLong("peak_gpu_driver_mb", -1) >= 0) parts += "GPU driver ${m.optLong("peak_gpu_driver_mb")} MB"
+-    if (exit != 0) parts += "exit $exit${if (exit > 128) " (signal ${exit - 128})" else ""}"
+-    if (run.has("error")) parts += "error: ${run.optString("error").take(120)}"
++    val exit = run.optInt("exit", 0)
++    if (run.optBoolean("timed_out")) parts += "TIMED OUT after ${run.optInt("limit_s")} s"
++    else if (exit > 128 && exit != 143) parts += "exit $exit (signal ${exit - 128})"
++    if (run.has("error") && !run.optBoolean("timed_out")) parts += "error: ${run.optString("error").take(120)}"
+     log("  " + parts.joinToString(", "))
+   }
+ 
+@@ -349,5 +469,30 @@
+       .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/png;base64,$b64")))
+       .put(JSONObject().put("type", "text").put("text", "Describe this image briefly and copy any text in it."))
+     return JSONArray().put(JSONObject().put("role", "user").put("content", content))
++  }
++}
++
++/**
++ * The phone's "big" cores: those whose top speed is at least 75% of the fastest core's.
++ * On the Galaxy S21 FE (Snapdragon 888) that is the 2.84 GHz X1 and the three 2.42 GHz A78s,
++ * not the four 1.8 GHz A55s. llama.cpp's threads wait for each other, so a small core slows them all.
++ */
++data class BigCores(val count: Int, val mask: Long, val describe: String) {
++  companion object {
++    fun read(): BigCores {
++      val n = Runtime.getRuntime().availableProcessors()
++      val freqs = (0 until n).map { i ->
++        runCatching { File("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq").readText().trim().toLong() }
++          .getOrDefault(-1L)
++      }
++      val top = freqs.maxOrNull() ?: -1L
++      if (top <= 0) return BigCores(maxOf(1, n / 2), (1L shl maxOf(1, n / 2)) - 1, "unknown")
++      var mask = 0L
++      freqs.forEachIndexed { i, f -> if (f >= top * 3 / 4) mask = mask or (1L shl i) }
++      val count = java.lang.Long.bitCount(mask).coerceIn(1, 8)
++      val describe = freqs.groupingBy { it }.eachCount().entries.sortedByDescending { it.key }
++        .joinToString(", ") { "${it.value}×%.2f GHz".format(it.key / 1e6) }
++      return BigCores(count, mask, describe)
++    }
+   }
+ }
+diff -ruN -x jniLibs -x build -x .gradle -x local.properties -x *.png BonsaiChat/build-out/bench-staging/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/MainActivity.kt gemma-lab/bonsai2/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/MainActivity.kt
+--- BonsaiChat/build-out/bench-staging/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/MainActivity.kt	2026-12-28 15:27:12
++++ gemma-lab/bonsai2/android/app/src/main/kotlin/io/github/lefevre7/bonsaibench/MainActivity.kt	2026-12-29 08:35:43
+@@ -39,6 +39,7 @@
+ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.unit.sp
+ import androidx.core.content.FileProvider
++import androidx.lifecycle.Lifecycle
+ import java.io.File
+ import java.net.HttpURLConnection
+ import java.net.URL
+@@ -155,6 +156,8 @@
+   var noCache by remember { mutableStateOf(false) }
+   var speculative by remember { mutableStateOf(true) }
+   var extraFlags by remember { mutableStateOf(prefs.getString("extra_flags", "")!!) }
++  var llamaBackends by remember { mutableStateOf(prefs.getString("llama_backends", "both")!!) }
++  val bigCores = remember { BigCores.read() }
+   var uiBusy by remember { mutableStateOf(false) }
+   // The engine process takes a moment to start and write its marker.
+   var startedAt by remember { mutableStateOf(0L) }
+@@ -172,6 +175,11 @@
+     }
+     var tick = 0
+     while (true) {
++      // Hidden screen: don't poll (Android closed 0.2.0's screen process for background CPU use).
++      if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
++        delay(1000)
++        continue
++      }
+       val snap = withContext(Dispatchers.IO) {
+         checkForDeadJob(c)
+         // Also catches an engine that died before it could write its marker.
+@@ -373,16 +381,28 @@
+       },
+       style = MaterialTheme.typography.bodySmall,
+     )
+-    Text("Runs PrismML's llama.cpp on the CPU and on the GPU through Vulkan: reading and writing speed, memory with " +
+-         "8K, 32K and 100K contexts, 4-bit, 8-bit and 16-bit KV cache, the image reader, drafting, and speed after a " +
+-         "long text. Every step is saved as it finishes. The full test takes about an hour; the screen can be off.",
++    Text("Runs PrismML's llama.cpp: memory and speed with 8K, 32K and 100K contexts first, then the image reader, " +
++         "4-bit, 8-bit and 16-bit KV cache, drafting, and speed after a long text. It uses the phone's " +
++         "${bigCores.count} big cores (${bigCores.describe}). Each step has a time limit, so a stuck step is stopped " +
++         "and the test moves on, and each step is saved as it finishes. With the GPU chosen, it first tries a few " +
++         "Vulkan memory settings and keeps the first that works. The full test takes about an hour; the screen can be off.",
+          style = MaterialTheme.typography.bodySmall)
++    Text("This test's own CPU / GPU choice (the CPU/GPU chips above are for the LiteRT-LM runs):",
++         style = MaterialTheme.typography.bodySmall)
+     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
++      for ((label, value) in listOf("CPU" to "cpu", "GPU (Vulkan)" to "gpu", "Both" to "both")) {
++        FilterChip(selected = llamaBackends == value, onClick = {
++          llamaBackends = value
++          prefs.edit().putString("llama_backends", value).apply()
++        }, label = { Text(label) })
++      }
++    }
++    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+       Button(enabled = !busy && lms.isNotEmpty(), onClick = {
+-        job("llama-suite", "llama.cpp speed test") { put("quick", false) }
++        job("llama-suite", "llama.cpp speed test ($llamaBackends)") { put("quick", false).put("backends", llamaBackends) }
+       }) { Text("Run the speed test") }
+       OutlinedButton(enabled = !busy && lms.isNotEmpty(), onClick = {
+-        job("llama-suite", "llama.cpp quick check") { put("quick", true) }
++        job("llama-suite", "llama.cpp quick check ($llamaBackends)") { put("quick", true).put("backends", llamaBackends) }
+       }) { Text("Quick check (a few minutes)") }
+     }
+ 
