@@ -4,7 +4,7 @@ An Android app for chatting with PrismML's Ternary Bonsai 2 (2B or 4B) on the ph
 
 **Read `docs/PLAN.md` first.** It holds the owner's 31 decisions, the model files, the memory estimates, and the test plans.
 
-**Status (2026-12-28):** llama.cpp is built and the phone speed test (Bonsai Bench 0.2.0) is ready (`docs/SPEED_TEST.md`). There's no chat-app code yet.
+**Status (2026-12-29):** Bonsai Chat 0.1.0 is built (CPU only) and checked on the Mac and the emulator. `docs/APP.md` describes it.
 
 ## Rules
 
@@ -28,7 +28,12 @@ An Android app for chatting with PrismML's Ternary Bonsai 2 (2B or 4B) on the ph
   `/usr/bin/python3 -I -u tools/serve_test_files.py --dir build-out/serve --results bench/results/phone`.
 - `bench/mac/kv_quality.py`: KV-cache quality on the Mac (KLD, 30 app prompts, long-context recall). `bench/results/` holds results.
 - `bench/bonsai-bench-0.2.0.patch` and `bench/bonsai-bench-0.2.1.patch`: the speed test's changes to `gemma-lab/bonsai2/android` (0.2.0 against 0.1.4, then 0.2.1 against 0.2.0). 0.2.0 was applied there on 2026-12-28 with the loop study's OK. Change that folder only after agreeing with the looped-Bonsai session. It may later rebuild the LiteRT-LM libraries on top of 0.2.0, and will message first.
-- Planned, once the speed test is done: a Gradle project at the root, with `app/` (Compose UI and the engine service) and a native module (the C++ layer over libllama and libmtmd).
+- `app/`: the Android app (Kotlin, Compose, Android's own SQLite). The engine is used from one thread in `engine/EngineManager.kt`; the chat format is in `engine/ChatFormat.kt`.
+- `native/`: the engine (`engine.cpp`, over llama.cpp and libmtmd), its JNI bridge (`jni.cpp`) and its Mac check (`engine_test.cpp`).
+- Build the app:
+  1. `tools/build_llama.sh jni`;
+  2. `JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ./gradlew --no-daemon --offline assembleRelease`. It must stay offline: only libraries already in the Gradle cache.
+- Check the engine on the Mac: `tools/build_llama.sh mac-test` (CPU only; the Mac's GPU is shared with the loop study, so ask it first).
 - Not in git:
   - `third_party/` (sources and their tarballs);
   - `models/` (PrismML's GGUFs);

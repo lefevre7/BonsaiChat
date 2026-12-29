@@ -8,7 +8,7 @@
 - The Mac quality test (`bench/mac/kv_quality.py`) is running. Results go to `bench/results/mac/`.
 - Phone, first try (0.2.0): llama.cpp on the CPU reads 78.7 and writes 31.2 tok/s (LiteRT-LM GPU: 224.8 / 10.3). Vulkan crashed and an 8-thread step stalled. 0.2.1 (2026-12-29) adds time limits, big cores only, its own CPU/GPU choice, and a Vulkan diagnosis.
 - Phone, second try (0.2.1, 2B, CPU): 100K works with 4-bit KV (73.5 / 26.5 tok/s, 1,519 MB peak). The KV type barely changes speed, heat halves speed after about 5 minutes, and Vulkan crashes in buffer allocation with every memory setting. `docs/RESULTS.md` has the numbers.
-- No chat-app code yet.
+- **Bonsai Chat 0.1.0 is built (2026-12-29),** CPU only, after the owner's 32A, 33A and 34A. It's checked on the Mac and the emulator; `docs/APP.md` describes it and its differences from this plan. The engine reserves logits for one token, which saves about 480 MB.
 
 ## Goal
 
@@ -52,7 +52,9 @@ It must work on the owner's Galaxy S21 FE and on other people's phones.
 | 23 | Git | Local commits at milestones; never pushed unless the owner asks. |
 | 29 | Distribution | Google Play or APK is decided later; keep both possible. |
 | 30 | Devices | Android 12+ (minSdk 31), arm64-v8a only. |
-| 32 | Speed or memory (owner, 2026-12-29) | A user setting: **Faster** (llama.cpp rearranges the weights at load: on the phone, 2.8× faster reading and 1.8× faster writing, about 470 MB more memory) or **Less memory** (no rearranging). The default is still to be decided. |
+| 32 | Speed or memory (owner, 2026-12-29) | A user setting: **Faster** (llama.cpp rearranges the weights at load: on the phone, 2.8× faster reading and 1.8× faster writing) or **Less memory** (no rearranging). Default (32A): Faster, unless free memory can't fit it; then Less memory, with a message. The user's choice always wins. |
+| 33 | GPU | CPU only for now. Retry Vulkan with a later llama.cpp release. |
+| 34 | Next step | Build the app; the 4B is tested inside it. |
 | — | Samplers | PrismML's values are the defaults. Every value can be changed with a slider or a number field on a settings screen. |
 
 **PrismML's samplers:**

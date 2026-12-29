@@ -26,3 +26,5 @@ results/
 third_party/llama.cpp/
 third_party/Vulkan-Headers/
 build-out/
+# Built by tools/build_llama.sh (llama.cpp) and the jni step; not in git
+app/src/main/jniLibs/

@@ -1,0 +1,80 @@
+# Bonsai Chat 0.1.0 (2026-12-29)
+
+The first build of the app. It follows `docs/PLAN.md` (owner's answers 1–34). The notes below explain how it works and where it differs from the plan.
+
+## What it does
+
+- **Models:**
+  - Chat with Bonsai 2 2B or 4B, picked per chat; the default is the last one used.
+  - Downloads come from Hugging Face (pinned commits, sha256 checked) or from a computer on the same Wi-Fi. A file already on the phone can be imported.
+- **Context:** chats start at 8K tokens and grow to 32K, then 100K, when they fill up and the phone has the memory. Growing carries the chat's memory over, so nothing is re-read. When a chat can't grow, the app offers a new chat that starts with the model's summary.
+- **KV cache:** 4-bit by default; 8-bit keys with 4-bit values, or 8-bit, per chat.
+- **Speed or memory:**
+  - *Auto* (the default) uses *Faster* when it fits in free memory, otherwise *Less memory*, and says which.
+  - *Faster* rearranges the weights for the CPU at load.
+  - *Less memory* skips that.
+- **Pictures:**
+  - Up to 4 per message, from the photo picker, the camera, or "Share to Bonsai Chat".
+  - 512 image tokens by default; "Fine detail" uses 1,024.
+  - The image reader loads the first time a chat has a picture. It can be turned off in Settings.
+- **Files:** .txt, .md, code and PDF attachments. PDF text uses Android's own reader: built in from Android 15, or on 12–14 with Google's "S extension" 13.
+- **Thinking:** off by default, with a Think switch per chat. The thinking text folds away under each answer.
+- **Chat memory:** every chat saves its memory (KV cache plus linear-attention state) to `files/chats/<id>.state` after each answer, so it reopens without re-reading. These files are never deleted automatically. Settings shows their sizes, with delete buttons, and warns below 1 GB of free storage.
+- **Background:** answers, long reads and downloads keep running with a notification that has a Stop button. A second notification appears when an answer finishes while the app is in the background.
+- **Settings:**
+  - samplers (PrismML's values by default, a slider and number box each, separate sets for thinking on and off);
+  - answer length limits (4,096 / 8,192 tokens);
+  - system prompt;
+  - image reading and detail;
+  - the default KV cache;
+  - speed or memory.
+- **Under each answer:** written tokens, reading and writing speed, time to first token, and context used. Tap the answer for memory and mode details.
+
+## How a turn works
+
+The engine is `native/engine.cpp`, a thin C++ layer over PrismML's llama.cpp and libmtmd, reached through `native/jni.cpp`. A turn runs on one background thread (`EngineManager.kt`):
+1. Load the chat's model and context, and its memory file if there is one. With no memory file, the chat is re-read from its saved text, pictures and files.
+2. Append the user turn in Bonsai's chat format (`ChatFormat.kt`, matching the template inside PrismML's GGUF).
+3. Save a snapshot, append the answering prefix (`<think>\n\n</think>\n\n` with thinking off), and write.
+4. Restore the snapshot and append the answer as the template renders history: no thinking and no think tags. The model's memory then matches what re-reading the chat would give, and thinking doesn't use up context.
+5. Save the chat's memory file.
+
+## Findings while building it
+
+- **About 480 MB saved:** llama.cpp reserves logits for a whole batch unless told otherwise. On the 2B that's 512 × 248,320 × 4 bytes, the ~506 MiB "compute buffer" in Bonsai Bench's runs. The engine sets `n_outputs_max = 1` (only the last token's logits are read) and uses 256-token batches.
+  - The 2B's working buffer is 32 MiB at 8K and 44 MiB at 32K, instead of 513 and 537 MiB.
+  - Reading speed is unchanged on the Mac CPU: 386.5 tok/s at 512-token batches, 408.5 at 256.
+  - The phone should need about 480 MB less than the Bonsai Bench numbers. That's to be measured with this app.
+- **Cache cells and positions differ with pictures.** A Qwen-VL picture fills 512 cache cells but moves the position by only its grid size (M-RoPE): on the Mac, n_past was 225 with 693 cells used. The app counts cells for "context used" and for growing.
+- **Mac check** (`tools/build_llama.sh mac-test`, CPU only): everything passes, as follows.
+  - Turns build on each other (36 × 25 = 900, then +100 = 1000).
+  - Growing 8K → 32K keeps the chat.
+  - Saving and reloading the chat memory works.
+  - Thinking works.
+  - A picture is read correctly, small print included.
+- **Emulator check:**
+  - Chats answer correctly: 900, then 1000.
+  - A shared picture is read: "BONSAI 42" and the small print.
+  - After closing and reopening the app, the chat continues from its memory file: 2000.
+  - Thinking mode works (91 → "no").
+  - The Models and Settings screens show no crashes.
+  - Not tried on the emulator: camera, PDF, a long chat growing to 32K and 100K, the summary, background notifications. They need the phone.
+
+## Differences from the plan
+
+- **One process:** the engine runs inside the app process, kept alive by a foreground service, not in a separate process. Every message and each chat's memory file is saved as soon as it's written, so a crash loses at most the answer being written.
+- **No drafting yet:** n-gram drafting gave +10% only on copying, and the 4B's draft layer wasn't measured on the phone. Both are left for a later version.
+- **No PrismML key bias:** it recovered 10–14% of the 4-bit drift, under answer 10's "most of the loss".
+- **GPU off:** Vulkan crashes on the Adreno 660 (answer 33A).
+- **No extra libraries:** the app uses Android's own SQLite, PDF reader and image decoding, and a small Markdown renderer of its own. Nothing new was downloaded: the Gradle build runs offline.
+
+## Build
+
+```bash
+tools/build_llama.sh jni   # engine + llama.cpp libraries into app/src/main/jniLibs
+JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ./gradlew --no-daemon --offline assembleRelease
+```
+
+The APK is `app/build/outputs/apk/release/app-release.apk`; copy it to `build-out/serve/bonsai-chat-<version>.apk` for the phone.
+
+0.1.0: sha256 `924acf2cfa361d516687b04ad60d0088673c3910345c55bc1f4015f7739ccb38`, 29,070,144 bytes.

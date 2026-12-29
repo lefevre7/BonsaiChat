@@ -1,0 +1,342 @@
+package io.github.lefevre7.bonsaichat.ui
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import io.github.lefevre7.bonsaichat.BonsaiApp
+import io.github.lefevre7.bonsaichat.data.Catalog
+import io.github.lefevre7.bonsaichat.data.KvChoice
+import io.github.lefevre7.bonsaichat.data.Message
+import io.github.lefevre7.bonsaichat.engine.EngineEvent
+import io.github.lefevre7.bonsaichat.util.Media
+import io.github.lefevre7.bonsaichat.util.MemoryInfo
+import io.github.lefevre7.bonsaichat.util.TextFile
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Pictures and files waiting in the composer. */
+class Attachments {
+  val images = mutableStateListOf<File>()
+  val files = mutableStateListOf<TextFile>()
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChatScreen(app: BonsaiApp, chatId: Long, shared: Attachments?, back: () -> Unit, openChat: (Long) -> Unit) {
+  val c = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val dbVersion by app.db.version.collectAsState()
+  val chat = remember(dbVersion) { app.db.chat(chatId) }
+  val messages = remember(dbVersion) { app.db.messages(chatId) }
+  val live by app.engine.live.collectAsState()
+  val busyChat by app.engine.busyChat.collectAsState()
+  val status by app.engine.status.collectAsState()
+  val speedNote by app.engine.speedNote.collectAsState()
+  val settings by app.settings.state.collectAsState()
+  val busyHere = busyChat == chatId
+  var text by remember { mutableStateOf("") }
+  val attach = remember { shared ?: Attachments() }
+  var fineDetail by remember { mutableStateOf(false) }
+  var menu by remember { mutableStateOf(false) }
+  var attachMenu by remember { mutableStateOf(false) }
+  var contextFull by remember { mutableStateOf(false) }
+  var details by remember { mutableStateOf<Message?>(null) }
+  val snack = remember { SnackbarHostState() }
+  val list = rememberLazyListState()
+
+  LaunchedEffect(chatId) {
+    app.engine.events.collect { ev ->
+      when (ev) {
+        is EngineEvent.ContextFull -> if (ev.chatId == chatId) contextFull = true
+        is EngineEvent.Note -> snack.showSnackbar(ev.message)
+        is EngineEvent.Problem -> if (ev.chatId == chatId) snack.showSnackbar(ev.message)
+      }
+    }
+  }
+  LaunchedEffect(messages.size, live?.answer?.length, live?.thinking?.length) {
+    val n = messages.size + (if (live != null) 1 else 0)
+    if (n > 0) list.animateScrollToItem(n - 1)
+  }
+
+  fun addImages(uris: List<Uri>) = scope.launch {
+    for (u in uris) {
+      if (attach.images.size >= 4) {
+        snack.showSnackbar("Up to 4 pictures per message.")
+        break
+      }
+      withContext(Dispatchers.IO) { Media.importImage(c, u) }?.let { attach.images += it }
+    }
+  }
+  val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { addImages(it) }
+  var cameraFile by remember { mutableStateOf<File?>(null) }
+  val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+    val f = cameraFile
+    if (ok && f != null) addImages(listOf(Uri.fromFile(f)))
+  }
+  val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    if (uri != null) scope.launch {
+      val tf = withContext(Dispatchers.IO) { Media.readTextFile(c, uri) }
+      if (tf == null) snack.showSnackbar("Couldn't read that file.")
+      else {
+        attach.files += tf
+        if (tf.note.isNotEmpty()) snack.showSnackbar(tf.note)
+      }
+    }
+  }
+
+  if (chat == null) {
+    back()
+    return
+  }
+  val model = Catalog.byId(chat.modelId)
+
+  Scaffold(
+    topBar = {
+      TopAppBar(
+        title = {
+          Column {
+            Text(chat.title.ifBlank { "New chat" }, maxLines = 1, style = MaterialTheme.typography.titleMedium)
+            Text("${model?.title ?: chat.modelId} · ${KvChoice.of(chat.kvK, chat.kvV).label} cache · ${chat.nPast} of ${ctxLabel(chat.nCtx)} tokens",
+                 style = MaterialTheme.typography.bodySmall)
+          }
+        },
+        navigationIcon = { IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+        actions = {
+          IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More") }
+          DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text("Continue in a new chat with a summary") }, onClick = {
+              menu = false
+              app.engine.summarizeToNewChat(chatId) { id -> scope.launch { openChat(id) } }
+            })
+            DropdownMenuItem(text = { Text("Delete this chat's memory file (keeps the text)") }, onClick = {
+              menu = false
+              app.engine.forgetChat(chatId)
+              app.db.deleteMemory(chatId)
+            })
+          }
+        },
+      )
+    },
+    snackbarHost = { SnackbarHost(snack) },
+  ) { pad ->
+    Column(Modifier.padding(pad).fillMaxSize().imePadding()) {
+      if (chat.nCtx > 0) LinearProgressIndicator(progress = { (chat.nPast.toFloat() / chat.nCtx).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+      LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
+                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (messages.isEmpty() && live == null) item {
+          Text("Ask anything, or attach pictures or files with +. Answers are written on this phone; nothing leaves it.",
+               style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(8.dp))
+        }
+        items(messages, key = { it.id }) { m -> MessageBubble(m, onDetails = { details = m }) }
+        live?.takeIf { it.chatId == chatId }?.let { l ->
+          item(key = "live") {
+            MessageBubble(Message(-1, chatId, "assistant", l.answer, l.thinking), liveTokS = l.tokS, onDetails = {})
+          }
+        }
+      }
+      if (busyHere && status.isNotEmpty()) {
+        Text(status + (live?.let { if (it.chatId == chatId && it.tokS > 0) " %.1f tokens/s".format(it.tokS) else "" } ?: ""),
+             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp))
+      } else if (busyChat >= 0 && !busyHere) {
+        Text("Waiting: another chat is writing.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp))
+      }
+      // Attachments
+      if (attach.images.isNotEmpty() || attach.files.isNotEmpty()) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          for (f in attach.images) Box {
+            val bmp = remember(f) { Media.thumbnail(f, 160) }
+            bmp?.let { Image(it.asImageBitmap(), null, Modifier.size(64.dp), contentScale = ContentScale.Crop) }
+            IconButton(onClick = { attach.images.remove(f) }, modifier = Modifier.size(24.dp).align(Alignment.TopEnd)
+              .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))) { Icon(Icons.Default.Close, "Remove") }
+          }
+          for (f in attach.files) FilterChip(selected = true, onClick = { attach.files.remove(f) },
+                                             label = { Text("${f.name} (${f.text.length / 1000}K chars) ✕") })
+        }
+      }
+      Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically) {
+        FilterChip(selected = chat.think, onClick = { app.db.setThink(chatId, !chat.think) }, label = { Text("Think") })
+        if (attach.images.isNotEmpty()) FilterChip(selected = fineDetail, onClick = { fineDetail = !fineDetail },
+                                                   label = { Text(if (fineDetail) "Fine detail (1,024)" else "Detail 512") })
+        if (!settings.imageReader && attach.images.isNotEmpty()) Text("Image reading is off in Settings", style = MaterialTheme.typography.bodySmall)
+      }
+      Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box {
+          IconButton(onClick = { attachMenu = true }) { Icon(Icons.Default.Add, "Attach") }
+          DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }) {
+            DropdownMenuItem(text = { Text("Pictures") }, onClick = {
+              attachMenu = false
+              pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            })
+            DropdownMenuItem(text = { Text("Camera") }, onClick = {
+              attachMenu = false
+              val f = File(File(c.cacheDir, "camera").apply { mkdirs() }, "photo-${System.currentTimeMillis()}.jpg")
+              cameraFile = f
+              takePicture.launch(FileProvider.getUriForFile(c, "${c.packageName}.files", f))
+            })
+            DropdownMenuItem(text = { Text("Text or PDF file") }, onClick = {
+              attachMenu = false
+              pickFile.launch(arrayOf("text/*", "application/pdf", "application/json", "application/xml"))
+            })
+          }
+        }
+        OutlinedTextField(value = text, onValueChange = { text = it }, modifier = Modifier.weight(1f),
+                          placeholder = { Text("Message") }, maxLines = 6)
+        if (busyHere) {
+          OutlinedButton(onClick = { app.engine.stop() }, modifier = Modifier.padding(start = 6.dp)) { Text("Stop") }
+        } else {
+          FilledIconButton(
+            enabled = (text.isNotBlank() || attach.images.isNotEmpty() || attach.files.isNotEmpty()) && model != null && app.models.hasModel(model),
+            onClick = {
+              app.engine.send(chatId, text.trim(), attach.images.toList(), attach.files.toList(), fineDetail)
+              text = ""
+              attach.images.clear()
+              attach.files.clear()
+              fineDetail = false
+            },
+            modifier = Modifier.padding(start = 6.dp),
+          ) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
+        }
+      }
+    }
+  }
+
+  if (contextFull) AlertDialog(
+    onDismissRequest = { contextFull = false },
+    title = { Text("This chat is full") },
+    text = { Text("It holds ${ctxLabel(chat.nCtx)} tokens and can't grow further on this phone right now. Continue in a new chat that starts with a summary of this one?") },
+    confirmButton = { TextButton(onClick = {
+      contextFull = false
+      app.engine.summarizeToNewChat(chatId) { id -> scope.launch { openChat(id) } }
+    }) { Text("New chat with a summary") } },
+    dismissButton = { TextButton(onClick = { contextFull = false }) { Text("Not now") } },
+  )
+  details?.let { m ->
+    AlertDialog(
+      onDismissRequest = { details = null },
+      title = { Text("About this answer") },
+      text = { Text(detailText(m, speedNote) + "\nThis app now uses ${MemoryInfo.appPssMb()} MB; the phone has ${MemoryInfo.availableMb(c)} MB available.") },
+      confirmButton = { TextButton(onClick = { copyText(c, m.text); details = null }) { Text("Copy answer") } },
+      dismissButton = { TextButton(onClick = { details = null }) { Text("Close") } },
+    )
+  }
+}
+
+private fun detailText(m: Message, speedNote: String): String {
+  val s = m.stats ?: return "No numbers for this message."
+  return buildString {
+    appendLine("Read ${s.optInt("read_tokens")} tokens at %.1f tokens/s".format(s.optDouble("read_tok_s")))
+    appendLine("Wrote ${s.optInt("written_tokens")} tokens at %.1f tokens/s".format(s.optDouble("write_tok_s")))
+    appendLine("First token after %.1f s".format(s.optDouble("first_token_s")))
+    appendLine("Context: ${s.optInt("context_used")} of ${s.optInt("context_size")} tokens")
+    appendLine("Cache: ${s.optString("kv")}; mode: ${s.optString("speed_mode")}")
+    if (s.optInt("images") > 0) appendLine("Pictures: ${s.optInt("images")} at ${s.optInt("image_tokens")} tokens each")
+    appendLine("App memory after the answer: ${s.optLong("app_memory_mb")} MB")
+    if (s.optBoolean("hit_limit")) appendLine("Stopped at the answer length limit (Settings).")
+    if (speedNote.isNotEmpty()) appendLine("Now: $speedNote")
+  }
+}
+
+@Composable
+private fun MessageBubble(m: Message, liveTokS: Double = 0.0, onDetails: () -> Unit) {
+  val c = LocalContext.current
+  when (m.role) {
+    "user" -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+      Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+           modifier = Modifier.padding(start = 40.dp)) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          if (m.images.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (p in m.images) {
+              val bmp = remember(p) { Media.thumbnail(File(p), 200) }
+              bmp?.let { Image(it.asImageBitmap(), null, Modifier.size(72.dp), contentScale = ContentScale.Crop) }
+            }
+          }
+          for (f in m.files) Text("📄 ${f.name}", style = MaterialTheme.typography.bodySmall)
+          if (m.text.isNotEmpty()) Text(m.text)
+        }
+      }
+    }
+    "note" -> Text(m.text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary,
+                   modifier = Modifier.padding(horizontal = 8.dp))
+    else -> Column(Modifier.fillMaxWidth().clickable { onDetails() }) {
+      var showThinking by remember { mutableStateOf(false) }
+      if (m.thinking.isNotEmpty()) {
+        TextButton(onClick = { showThinking = !showThinking }) {
+          Text(if (showThinking) "Hide thinking" else "Show thinking (${m.thinking.length / 4} tokens or so)")
+        }
+        if (showThinking) Text(m.thinking, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+      }
+      Markdown(m.text)
+      m.stats?.let { s ->
+        Text("${s.optInt("written_tokens")} tokens · read %.0f/s · wrote %.1f/s · first token %.1f s · ${s.optInt("context_used")}/${ctxLabel(s.optInt("context_size"))}".format(
+          s.optDouble("read_tok_s"), s.optDouble("write_tok_s"), s.optDouble("first_token_s")),
+          style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+      }
+      if (m.id >= 0) TextButton(onClick = { copyText(c, m.text) }) { Text("Copy") }
+    }
+  }
+}
