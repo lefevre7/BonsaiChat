@@ -102,3 +102,50 @@ For comparison, Google's LiteRT-LM on the same phone with our exact 2B file (202
 - **Other notes:**
   - The phone loaded the `android_armv8.2_2` CPU version (dotprod and fp16), as expected for a Snapdragon 888.
   - Android also closed Bonsai Bench's screen process for "excessive CPU usage" in the background: the screen keeps polling while hidden.
+
+## Phone speed test, second try (2026-12-29, Bonsai Bench 0.2.1, Galaxy S21 FE, 2B, CPU)
+
+All 23 steps finished (`bench/results/phone/result-20261229-105213.json`). Setup: 4 big cores, flash attention, weight repacking on unless noted, a 530-token real prompt for the context steps.
+
+**The first 4 minutes, phone still cool:**
+
+| Step | Reading (tok/s) | Writing (tok/s) | Peak memory (RSS) |
+|---|---:|---:|---:|
+| llama-bench, 4-bit KV | 77.8 | 30.5 | 1,146 MB |
+| same, threads pinned to the big cores | 79.0 | 31.2 | 1,161 MB |
+| chat, 8K context, 4-bit KV | 77.3 | 29.5 | 1,234 MB |
+| chat, 32K context, 4-bit KV | 79.7 | 23.6 | 1,316 MB |
+| chat, 100K context, 4-bit KV | 73.5 | 26.5 | 1,519 MB (PSS 1,434) |
+| image, 512 image tokens (519 tokens in all) | 26.7 s to read it | 23.9 | 1,548 MB |
+| image, 1,024 image tokens (997 in all) | 101.9 s to read it | 16.2 | 1,642 MB |
+
+**After that the phone was hot.** The same setting (4-bit KV, 8K, repacking on) dropped from 77.3 / 29.5 tok/s at 10:33 to 33.5 / 14.7 at 10:41, about half. These steps are comparable with each other, not with the table above:
+
+| Step (hot phone) | Reading (tok/s) | Writing (tok/s) | Peak memory (RSS) |
+|---|---:|---:|---:|
+| llama-bench, repacking off | 15.5 | 12.2 | 682 MB |
+| chat, 8K, repacking off | 18.4 | 10.8 | 768 MB |
+| chat, 8K, 16-bit KV | 36.0 | 12.3 | 1,299 MB |
+| chat, 8K, 8-bit KV | 30.3 | 14.5 | 1,167 MB |
+| chat, 32K, 8-bit KV | 28.2 | 14.4 | 1,299 MB |
+| chat, 8K, 8-bit keys + 4-bit values | 30.8 | 17.3 | 1,229 MB |
+| chat, 32K, 8-bit keys + 4-bit values | 31.8 | 14.4 | 1,342 MB |
+| chat, 8K, 4-bit KV, no drafting (copy prompt / story prompt) | 33.5 | 14.7 / 14.8 | 1,225 MB |
+| same with n-gram drafting | 34.4 | 16.1 / 14.9 | 1,355 MB |
+| llama-bench after reading 8,192 tokens | 13.0 | 9.4 | 1,189 MB |
+| chat, 100K, 8-bit KV | 27.1 | 14.3 | 1,826 MB |
+
+**What this shows:**
+- **100K works on the phone.**
+  - With the 4-bit cache, the 2B allocated 100K and answered at 73.5 / 26.5 tok/s, peaking at 1,519 MB. My estimate was 883 MB before working memory and the repacked weights. Repacking adds about 470 MB.
+  - Even 8-bit at 100K fit (1,826 MB).
+  - Growing the context from 8K to 32K added 82 MB and to 100K 285 MB. The 4-bit KV estimate is 85 and 318 MB.
+- **The cache type barely changes speed on the phone's CPU:**
+  - 4-bit 33.5 / 14.7, 8-bit 30.3 / 14.5, 16-bit 36.0 / 12.3 tok/s, all with the phone hot.
+  - The Mac's quality test found 4-bit recalls as well as 16-bit at 100K, so 4-bit stays the default.
+- **Weight repacking is the big lever.** At 8K, chat memory was 1,234 MB with repacking and 768 MB without. Cool-phone speed was 2.8× for reading and 1.8× for writing (first try: 78.7 / 31.2 vs 27.8 / 16.9). This is the owner's new option (`docs/PLAN.md`, 32).
+- **Heat roughly halves speed after about 5 minutes** of nonstop work on the Snapdragon 888. Chat is bursty, so it may matter less there. Long reads and long answers will slow down.
+- **Images cost mostly the image reader:** about 20 s for 512 image tokens and about 95 s for 1,024, against about 7 s for 530 text tokens. 512 stays the default.
+- **N-gram drafting:** in the copy prompt, 102 of 128 drafted tokens were accepted, for 10% faster writing. The story prompt drafted nothing and lost nothing. Cheap to leave on.
+- **Pinning threads to the big cores:** no gain (79.0 / 31.2 vs 77.8 / 30.5).
+- **Vulkan:** all five memory settings crashed within about 1 s, each at the same spot: `ggml_backend_buft_alloc_buffer_n`, allocating the model's GPU buffer. Memory settings don't help, so it needs a code fix in llama.cpp's Vulkan backend (or a newer release). The 4B wasn't on the phone.

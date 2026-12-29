@@ -7,7 +7,8 @@
 - Bonsai Bench 0.2.0, the phone speed test, is built, checked on the emulator, and applied in `gemma-lab/bonsai2/android` with the loop study's OK. It's ready for the owner; `docs/SPEED_TEST.md` explains it.
 - The Mac quality test (`bench/mac/kv_quality.py`) is running. Results go to `bench/results/mac/`.
 - Phone, first try (0.2.0): llama.cpp on the CPU reads 78.7 and writes 31.2 tok/s (LiteRT-LM GPU: 224.8 / 10.3). Vulkan crashed and an 8-thread step stalled. 0.2.1 (2026-12-29) adds time limits, big cores only, its own CPU/GPU choice, and a Vulkan diagnosis.
-- No chat-app code yet. It waits for the phone numbers.
+- Phone, second try (0.2.1, 2B, CPU): 100K works with 4-bit KV (73.5 / 26.5 tok/s, 1,519 MB peak). The KV type barely changes speed, heat halves speed after about 5 minutes, and Vulkan crashes in buffer allocation with every memory setting. `docs/RESULTS.md` has the numbers.
+- No chat-app code yet.
 
 ## Goal
 
@@ -51,6 +52,7 @@ It must work on the owner's Galaxy S21 FE and on other people's phones.
 | 23 | Git | Local commits at milestones; never pushed unless the owner asks. |
 | 29 | Distribution | Google Play or APK is decided later; keep both possible. |
 | 30 | Devices | Android 12+ (minSdk 31), arm64-v8a only. |
+| 32 | Speed or memory (owner, 2026-12-29) | A user setting: **Faster** (llama.cpp rearranges the weights at load: on the phone, 2.8× faster reading and 1.8× faster writing, about 470 MB more memory) or **Less memory** (no rearranging). The default is still to be decided. |
 | — | Samplers | PrismML's values are the defaults. Every value can be changed with a slider or a number field on a settings screen. |
 
 **PrismML's samplers:**
