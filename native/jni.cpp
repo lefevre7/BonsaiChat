@@ -10,8 +10,13 @@
 
 #ifdef __ANDROID__
 #include <android/log.h>
+// llama.cpp's messages in logcat (tag bonsai-llama): information, warnings and errors.
+// Its debug lines (hundreds per model load) and continuation pieces (the loading
+// progress dots, one line each) are left out.
 static void log_cb(enum ggml_log_level level, const char* text, void*) {
-  int prio = level == GGML_LOG_LEVEL_ERROR ? ANDROID_LOG_ERROR : level == GGML_LOG_LEVEL_WARN ? ANDROID_LOG_WARN : ANDROID_LOG_DEBUG;
+  if (level == GGML_LOG_LEVEL_DEBUG || level == GGML_LOG_LEVEL_CONT || text == nullptr) return;
+  if (text[0] == '\0' || (text[0] == '\n' && text[1] == '\0')) return;
+  int prio = level == GGML_LOG_LEVEL_ERROR ? ANDROID_LOG_ERROR : level == GGML_LOG_LEVEL_WARN ? ANDROID_LOG_WARN : ANDROID_LOG_INFO;
   __android_log_write(prio, "bonsai-llama", text);
 }
 #endif
@@ -81,14 +86,24 @@ JNIEXPORT jboolean JNICALL FN(nEvalText)(JNIEnv* env, jclass, jlong h, jbyteArra
 
 JNIEXPORT jboolean JNICALL FN(nEvalWithImages)(JNIEnv* env, jclass, jlong h, jbyteArray text, jintArray widths,
                                                jintArray heights, jobjectArray rgbs) {
+  if (!widths || !heights || !rgbs) return E(h)->reject("no pictures given");
   jsize n = env->GetArrayLength(rgbs);
+  if (env->GetArrayLength(widths) != n || env->GetArrayLength(heights) != n) return E(h)->reject("picture sizes don't match");
   std::vector<int> w(static_cast<size_t>(n)), hh(static_cast<size_t>(n));
   env->GetIntArrayRegion(widths, 0, n, w.data());
   env->GetIntArrayRegion(heights, 0, n, hh.data());
   std::vector<std::string> keep(static_cast<size_t>(n));
   std::vector<const uint8_t*> ptrs;
   for (jsize i = 0; i < n; ++i) {
-    keep[static_cast<size_t>(i)] = bytes_to_string(env, static_cast<jbyteArray>(env->GetObjectArrayElement(rgbs, i)));
+    auto* a = static_cast<jbyteArray>(env->GetObjectArrayElement(rgbs, i));
+    keep[static_cast<size_t>(i)] = bytes_to_string(env, a);
+    if (a) env->DeleteLocalRef(a);
+    // The engine reads width x height x 3 bytes from each picture: never more than it was given.
+    long long need = static_cast<long long>(w[static_cast<size_t>(i)]) * hh[static_cast<size_t>(i)] * 3;
+    if (w[static_cast<size_t>(i)] <= 0 || hh[static_cast<size_t>(i)] <= 0 ||
+        need != static_cast<long long>(keep[static_cast<size_t>(i)].size())) {
+      return E(h)->reject("a picture's bytes don't match its size");
+    }
     ptrs.push_back(reinterpret_cast<const uint8_t*>(keep[static_cast<size_t>(i)].data()));
   }
   return E(h)->eval_with_images(bytes_to_string(env, text), w, hh, ptrs);
@@ -126,6 +141,10 @@ JNIEXPORT jboolean JNICALL FN(nGenerate)(JNIEnv* env, jclass, jlong h, jfloatArr
 
 JNIEXPORT void JNICALL FN(nCancel)(JNIEnv*, jclass, jlong h) { E(h)->cancel(); }
 
+JNIEXPORT void JNICALL FN(nResetCancel)(JNIEnv*, jclass, jlong h) { E(h)->reset_cancel(); }
+
+JNIEXPORT void JNICALL FN(nSetCancellable)(JNIEnv*, jclass, jlong h, jboolean on) { E(h)->set_cancellable(on == JNI_TRUE); }
+
 JNIEXPORT jboolean JNICALL FN(nSaveState)(JNIEnv* env, jclass, jlong h, jstring path) {
   return E(h)->save_state(jstr(env, path));
 }
@@ -138,8 +157,6 @@ JNIEXPORT jboolean JNICALL FN(nGrowContext)(JNIEnv*, jclass, jlong h, jint n_ctx
 
 JNIEXPORT void JNICALL FN(nClear)(JNIEnv*, jclass, jlong h) { E(h)->clear(); }
 
-JNIEXPORT jint JNICALL FN(nNPast)(JNIEnv*, jclass, jlong h) { return E(h)->n_past(); }
-
 JNIEXPORT jint JNICALL FN(nNCtx)(JNIEnv*, jclass, jlong h) { return E(h)->n_ctx(); }
 
 JNIEXPORT jint JNICALL FN(nNTokens)(JNIEnv*, jclass, jlong h) { return E(h)->n_tokens(); }
@@ -150,13 +167,13 @@ JNIEXPORT jint JNICALL FN(nCountTokens)(JNIEnv* env, jclass, jlong h, jbyteArray
   return E(h)->count_tokens(bytes_to_string(env, text));
 }
 
-// [prompt_tokens, prompt_ms, gen_tokens, gen_ms, first_token_ms, hit_limit, cancelled]
+// [prompt_tokens, prompt_ms, gen_tokens, gen_ms, first_token_ms, cancelled]
 JNIEXPORT jdoubleArray JNICALL FN(nStats)(JNIEnv* env, jclass, jlong h) {
   const auto& s = E(h)->stats();
-  jdouble v[7] = {static_cast<double>(s.prompt_tokens), s.prompt_ms, static_cast<double>(s.gen_tokens), s.gen_ms,
-                  s.first_token_ms, s.hit_limit ? 1.0 : 0.0, s.cancelled ? 1.0 : 0.0};
-  jdoubleArray a = env->NewDoubleArray(7);
-  env->SetDoubleArrayRegion(a, 0, 7, v);
+  jdouble v[6] = {static_cast<double>(s.prompt_tokens), s.prompt_ms, static_cast<double>(s.gen_tokens), s.gen_ms,
+                  s.first_token_ms, s.cancelled ? 1.0 : 0.0};
+  jdoubleArray a = env->NewDoubleArray(6);
+  env->SetDoubleArrayRegion(a, 0, 6, v);
   return a;
 }
 

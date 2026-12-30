@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.lefevre7.bonsaichat.testutil.TestData
+import java.io.ByteArrayInputStream
 import java.io.File
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -76,9 +77,38 @@ class MediaTest {
   }
 
   @Test
-  fun `text files are capped at 2 MB`() {
-    val f = File(app.cacheDir, "big.txt").apply { writeText("a".repeat(2_500_000)) }
-    assertEquals(2_000_000, Media.readTextFile(app, Uri.fromFile(f))!!.text.length)
+  fun `text files are cut to what one message can carry, with a note`() {
+    // 1.99 MB crashed 0.1.x: the saved message was over the 2 MB Android reads back from a database row.
+    val f = File(app.cacheDir, "big.txt").apply { writeText("a\"/\n".repeat(500_000)) }
+    val t = Media.readTextFile(app, Uri.fromFile(f))!!
+    assertEquals(340_000, t.text.length)  // room left for a question: a message carries 350,000
+    assertEquals(Media.CUT_NOTE, t.note)
+  }
+
+  @Test
+  fun `a file just under the limit is kept whole, with no note`() {
+    val f = File(app.cacheDir, "fits.txt").apply { writeText("é".repeat(340_000)) }  // 2 bytes each in UTF-8
+    val t = Media.readTextFile(app, Uri.fromFile(f))!!
+    assertEquals(340_000, t.text.length)
+    assertEquals("", t.note)
+  }
+
+  @Test
+  fun `shared text is cut the same way, keeping its own note`() {
+    assertEquals("", Media.capped("shared text", "short").note)
+    val t = Media.capped("doc.pdf", "x".repeat(400_000), note = "2 page(s) had no text.")
+    assertEquals(340_000, t.text.length)
+    assertEquals("2 page(s) had no text. " + Media.CUT_NOTE, t.note)
+  }
+
+  @Test
+  fun `reading stops at the byte limit and says whether there was more`() {
+    val (some, more) = Media.readUpTo(ByteArrayInputStream(ByteArray(100_000)), 70_000)
+    assertEquals(70_000 to true, some.size to more)
+    val (all, rest) = Media.readUpTo(ByteArrayInputStream(ByteArray(10)), 70_000)
+    assertEquals(10 to false, all.size to rest)
+    val (exact, none) = Media.readUpTo(ByteArrayInputStream(ByteArray(70_000)), 70_000)
+    assertEquals(70_000 to false, exact.size to none)
   }
 
   @Test

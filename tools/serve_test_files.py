@@ -56,9 +56,10 @@ def make_handler(serve_dir, results_dir):
             f'({os.path.getsize(os.path.join(serve_dir, n)) / 1e6:,.0f} MB)</li>' for n in names)
         body = ("<!doctype html><meta charset=utf-8>"
                 "<meta name=viewport content='width=device-width'>"
-                "<title>Bonsai Bench test server</title>"
-                "<h2>Bonsai Bench test server is running</h2>"
-                "<p>In the app, tap <b>Get model list</b>. To install the app, tap the .apk below.</p>"
+                "<title>Bonsai test server</title>"
+                "<h2>Bonsai test server is running</h2>"
+                "<p>Bonsai Chat: Models, then <b>From the computer on Wi-Fi</b>. Bonsai Bench: <b>Get model list</b>. "
+                "To install an app, tap its .apk below.</p>"
                 f"<ul>{rows}</ul>").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")

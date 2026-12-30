@@ -14,15 +14,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -35,9 +38,12 @@ fun copyText(c: Context, text: String) {
   c.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Bonsai Chat", text))
 }
 
-/** A small Markdown renderer: headings, lists, code blocks with a copy button, **bold**, *italic*, `code`. */
+/**
+ * A small Markdown renderer: headings, lists, code blocks with a copy button, **bold**, *italic*,
+ * `code`. [style] and [color] apply to the plain text (notes use a small, quieter style).
+ */
 @Composable
-fun Markdown(text: String, modifier: Modifier = Modifier) {
+fun Markdown(text: String, modifier: Modifier = Modifier, style: TextStyle = LocalTextStyle.current, color: Color = Color.Unspecified) {
   val blocks = remember(text) { parse(text) }
   val c = LocalContext.current
   Column(modifier) {
@@ -60,10 +66,10 @@ fun Markdown(text: String, modifier: Modifier = Modifier) {
         else -> MaterialTheme.typography.titleSmall
       }, modifier = Modifier.padding(top = 6.dp, bottom = 2.dp))
       is Block.Item -> Row(Modifier.padding(start = (b.indent * 12).dp, top = 1.dp, bottom = 1.dp)) {
-        Text(b.bullet, modifier = Modifier.width(22.dp))
-        SelectionContainer { Text(inline(b.text)) }
+        Text(b.bullet, modifier = Modifier.width(22.dp), style = style, color = color)
+        SelectionContainer { Text(inline(b.text), style = style, color = color) }
       }
-      is Block.Para -> SelectionContainer { Text(inline(b.text), modifier = Modifier.padding(vertical = 3.dp)) }
+      is Block.Para -> SelectionContainer { Text(inline(b.text), modifier = Modifier.padding(vertical = 3.dp), style = style, color = color) }
       Block.Space -> Spacer(Modifier.padding(2.dp))
     }
   }
@@ -77,6 +83,7 @@ internal sealed class Block {
   data object Space : Block()
 }
 
+private val heading = Regex("^(#{1,6})\\s+(.*)$")
 private val numbered = Regex("^(\\s*)(\\d+)[.)]\\s+(.*)$")
 private val bulleted = Regex("^(\\s*)[-*•]\\s+(.*)$")
 
@@ -104,10 +111,10 @@ internal fun parse(text: String): List<Block> {
         }
         out += Block.Code(lang, code.toString().trimEnd())
       }
-      t.startsWith("#") -> {
+      heading.matches(t) -> {  // "# Title"; "#hashtag" or "#include" stays text
         flush()
-        val level = t.takeWhile { it == '#' }.length
-        out += Block.Heading(level, t.drop(level).trim())
+        val m = heading.find(t)!!
+        out += Block.Heading(m.groupValues[1].length, m.groupValues[2].trim())
       }
       numbered.matches(line) -> {
         flush()
@@ -146,7 +153,7 @@ internal fun inline(s: String): AnnotatedString = buildAnnotatedString {
       }
       s[i] == '`' && s.indexOf('`', i + 1) > i -> {
         val end = s.indexOf('`', i + 1)
-        withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = androidx.compose.ui.graphics.Color(0x22888888))) {
+        withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = Color(0x22888888))) {
           append(s.substring(i + 1, end))
         }
         i = end + 1

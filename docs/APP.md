@@ -1,6 +1,30 @@
-# Bonsai Chat (current version: 0.2.0, 2026-12-29)
+# Bonsai Chat (current version: 0.3.0, 2026-12-29)
 
-What the app does, how a turn works, and where it differs from `docs/PLAN.md` (owner's answers 1–34). `docs/DESIGN.md` has the design; `CHANGELOG.md` lists every version.
+What the app does, how a turn works, and where it differs from `docs/PLAN.md` (owner's answers 1–37). `docs/DESIGN.md` has the design; `CHANGELOG.md` lists every version.
+
+## 0.3.0 (2026-12-29)
+
+The fixes from the 0.1.1 review (`docs/PLAN.md` decision 36), and an unsigned build for GitHub Releases. `CHANGELOG.md` has every fix. The ones people will notice:
+- a large text file no longer breaks a chat: a message carries at most 350,000 characters, and a longer file is cut to 340,000 with a note;
+- Stop works while the app reads and writes, and isn't shown while it saves, so a chat's memory always keeps the whole answer;
+- turning the phone keeps the open chat and what was being typed;
+- text files attach on Android 12 too;
+- the notification's Stop stops downloads too;
+- Auto keeps the speed mode the model loaded with;
+- a full chat leaves a note in the chat;
+- chats never go to a cloud backup.
+
+**Checked:**
+- JVM: 217 tests (1 skipped, opt-in), 90.3% of lines and 71.6% of branches.
+- Lint: no issues.
+- Mac engine check: 24 checks pass.
+- Emulator: 8 instrumented tests plus the engine test, 90.8% of lines and 72.4% of branches merged. By hand on the emulator:
+  - the 2 MB file is cut with its note, and the chat reads, stops and reopens;
+  - no Stop while saving, and the memory holds the answer (256 of 8K tokens);
+  - turning the phone keeps the chat and its draft;
+  - status-bar icons show.
+
+**Measured:** keeping the empty think block in past answers would skip the save step's re-read (about 13 s per 1,000 tokens on the phone). But the 2B then wrote a stray `</think>` in 29 of 60 answers. The owner decided to keep the exact form for both models (`docs/RESULTS.md`).
 
 ## 0.2.0 (2026-12-29)
 
@@ -53,17 +77,17 @@ A patch release. Full list in `CHANGELOG.md`.
 - **Context:** chats start at 8K tokens and grow to 32K, then 100K, when they fill up and the phone has the memory. Growing carries the chat's memory over, so nothing is re-read. When a chat can't grow, the app offers a new chat that starts with the model's summary.
 - **KV cache:** 4-bit by default; 8-bit keys with 4-bit values, or 8-bit, per chat.
 - **Speed or memory:**
-  - *Auto* (the default) uses *Faster* when it fits in free memory, otherwise *Less memory*, and says which.
+  - *Auto* (the default) uses *Faster* when it fits in free memory, otherwise *Less memory*, and says which. Once loaded, the model keeps its mode for later chats (since 0.3.0); it moves to *Less memory* only when *Faster* no longer fits.
   - *Faster* rearranges the weights for the CPU at load.
   - *Less memory* skips that.
 - **Pictures:**
   - Up to 4 per message, from the photo picker, the camera, or "Share to Bonsai Chat".
   - 512 image tokens by default; "Fine detail" uses 1,024.
   - The image reader loads the first time a chat has a picture. It can be turned off in Settings.
-- **Files:** .txt, .md, code and PDF attachments. PDF text uses Android's own reader: built in from Android 15, or on 12–14 with Google's "S extension" 13.
+- **Files:** .txt, .md, code and PDF attachments. PDF text uses Android's own reader: built in from Android 15, or on 12–14 with Google's "S extension" 13. A message carries at most 350,000 characters (about 90K tokens); a longer file is cut to 340,000, with a note (since 0.3.0).
 - **Thinking:** off by default, with a Think switch per chat. The thinking text folds away under each answer.
 - **Chat memory:** every chat saves its memory (KV cache plus linear-attention state) to `files/chats/<id>.state` after each answer, so it reopens without re-reading. These files are never deleted automatically. Settings shows their sizes, with a Delete chat button for each (since 0.1.1; it asks first), and warns below 1 GB of free storage.
-- **Background:** answers, long reads and downloads keep running with a notification that has a Stop button. A second notification appears when an answer finishes while the app is in the background.
+- **Background:** answers, long reads and downloads keep running with a notification whose Stop button stops them all. A second notification appears when an answer finishes while the app is in the background.
 - **Settings:**
   - samplers (PrismML's values by default, a slider and number box each, separate sets for thinking on and off);
   - answer length limits (4,096 / 8,192 tokens);
@@ -121,7 +145,9 @@ JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ./gradle
 
 The APK is `app/build/outputs/apk/release/app-release.apk`; copy it to `build-out/serve/bonsai-chat-<version>.apk` for the phone.
 
-- 0.2.0: sha256 `3d818ae4fd743a8e074e8b279da510d5bf3ede34dd3d1b39436a41dd9a2cadf4`, 29,119,162 bytes.
+- 0.3.0, for the phone (debug key): sha256 `5fe9c25af9e23c4370c2068154079cb438aeea037df297183e329b7b3086ae2d`, 29,147,222 bytes.
+- 0.3.0, unsigned, for GitHub Releases (`build-out/release/`): sha256 `a952930e17f27417ade4b8fcf1d0615a59eb548288ff1125ed6ff8f5d57b758e`, 29,139,030 bytes.
+- 0.2.0: sha256 `3d818ae4fd743a8e074e8b279da510d5bf3ede34dd3d1b39436a41dd9a2cadf4`, 29,119,162 bytes (in `build-out/old-apks/`).
 - 0.1.1: sha256 `f79aa3435fa22119a84070415a8340c17f9d9696d31eaf80b60349eaf18503cc`, 29,084,272 bytes (in `build-out/old-apks/`; 0.1.2 is the same app).
 - 0.1.0: sha256 `924acf2cfa361d516687b04ad60d0088673c3910345c55bc1f4015f7739ccb38`, 29,070,144 bytes (moved to `build-out/old-apks/`).
 

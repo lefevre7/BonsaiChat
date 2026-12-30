@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.test.core.app.ApplicationProvider
 import io.github.lefevre7.bonsaichat.BonsaiApp
+import io.github.lefevre7.bonsaichat.ChatService
 import io.github.lefevre7.bonsaichat.data.Catalog
 import io.github.lefevre7.bonsaichat.data.Db
 import io.github.lefevre7.bonsaichat.data.KvChoice
@@ -96,6 +97,9 @@ object TestData {
     models: ModelStore = app.models,
     availableMb: Long = 3000,
     onBusy: (Boolean, String) -> Unit = { _, _ -> },
-  ) = EngineManager(app, app.db, models, app.settings, onBusy = onBusy, newEngine = { engine }, worker = sameThread,
-                    availableMb = { availableMb }, appMemoryMb = { 1234 }, threads = 4)
+    /** Memory Android reports, asked at each decision (a test can change it between turns). */
+    memory: () -> Long = { availableMb },
+  ) = EngineManager(app, app.db, models, app.settings, onBusy = onBusy, isAppVisible = { app.visible },
+                    onAnswerReady = { ChatService.answerReady(app, it) }, newEngine = { engine }, worker = sameThread,
+                    availableMb = memory, appMemoryMb = { 1234 }, threads = 4)
 }

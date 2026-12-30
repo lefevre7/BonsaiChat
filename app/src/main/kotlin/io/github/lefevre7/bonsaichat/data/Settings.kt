@@ -1,6 +1,7 @@
 package io.github.lefevre7.bonsaichat.data
 
 import android.content.Context
+import androidx.core.content.edit
 import io.github.lefevre7.bonsaichat.engine.ChatFormat
 import io.github.lefevre7.bonsaichat.engine.SamplerSettings
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,22 +71,22 @@ class SettingsStore(context: Context) {
 
   fun update(change: (AppSettings) -> AppSettings) {
     val s = change(_state.value)
-    val e = prefs.edit()
-      .putString("speed_mode", s.speedMode.name)
-      .putString("kv", s.kv.name)
-      .putBoolean("image_reader", s.imageReader)
-      .putInt("image_tokens", s.imageTokens)
-      .putString("system_prompt", s.systemPrompt)
-      .putInt("max_answer", s.maxAnswerTokens)
-      .putInt("max_thinking", s.maxThinkingTokens)
-      .putString("wifi_server", s.wifiServer)
-      .putString("last_model", s.lastModel)
-    for ((prefix, v) in listOf("plain_" to s.plain, "think_" to s.thinking)) {
-      e.putFloat("${prefix}temp", v.temperature).putFloat("${prefix}top_p", v.topP).putInt("${prefix}top_k", v.topK)
-        .putFloat("${prefix}min_p", v.minP).putFloat("${prefix}presence", v.presencePenalty)
-        .putFloat("${prefix}repetition", v.repetitionPenalty).putInt("${prefix}last_n", v.penaltyLastN)
+    prefs.edit {
+      putString("speed_mode", s.speedMode.name)
+      putString("kv", s.kv.name)
+      putBoolean("image_reader", s.imageReader)
+      putInt("image_tokens", s.imageTokens)
+      putString("system_prompt", s.systemPrompt)
+      putInt("max_answer", s.maxAnswerTokens)
+      putInt("max_thinking", s.maxThinkingTokens)
+      putString("wifi_server", s.wifiServer)
+      putString("last_model", s.lastModel)
+      for ((prefix, v) in listOf("plain_" to s.plain, "think_" to s.thinking)) {
+        putFloat("${prefix}temp", v.temperature).putFloat("${prefix}top_p", v.topP).putInt("${prefix}top_k", v.topK)
+          .putFloat("${prefix}min_p", v.minP).putFloat("${prefix}presence", v.presencePenalty)
+          .putFloat("${prefix}repetition", v.repetitionPenalty).putInt("${prefix}last_n", v.penaltyLastN)
+      }
     }
-    e.apply()
     _state.value = s
   }
 }

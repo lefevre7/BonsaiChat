@@ -2,6 +2,80 @@
 
 Every change bumps the version (`AGENTS.md`): **major** when it breaks what people have or removes a feature, **minor** for a new feature or a change people will notice, **patch** for fixes, tests, docs and internal changes. `versionCode` goes up by 1 each time.
 
+## 0.3.0 (versionCode 5), 2026-12-29: minor
+
+The fixes from the 0.1.1 review, with the owner's 24 answers (`docs/PLAN.md` decision 36, all A), and an unsigned build for GitHub Releases (decision 37). Every bug below was seen on the emulator or found in the code; each now has a test.
+
+**Crashes and lost data:**
+- **A large text file crashed the app for good.** A 1.99 MB file (under the old 2 MB limit) made a 2.1 MB database row. Android reads back at most 2 MB of a row, so the app crashed whenever that chat was opened, and again on Delete. Now:
+  - one message carries at most 350,000 characters (about 90K tokens, what a 100K chat can read);
+  - a longer file is cut to 340,000, with a note, so a question still fits;
+  - rows an older version saved too big read back as a short note and can be deleted.
+- **Stop during "Saving the chat…" lost the answer from the chat's memory.** The answer stayed on screen, but the model forgot it (on the emulator, 60 of 8K tokens after a ~250-token answer). Saving can't be stopped now, and Stop isn't shown then. If saving fails anyway, the memory file is deleted and the chat is re-read next time.
+- **Text files couldn't be attached on Android 12 and 12L.** The app used a read call that only exists from Android 13; lint reported it as an error.
+- **Turning the phone** went back to the chat list and lost what was being typed. A shared item also made a second chat. Now the open screen and each chat's draft (text, pictures, files, detail) survive a turn of the phone, and leaving a chat keeps its draft.
+
+**Stopping, memory and background work:**
+- A Stop pressed between reading and writing was forgotten, and the whole answer was written. A Stop now holds until the next turn.
+- The notification's Stop now stops downloads too, not only answers.
+- **Auto speed mode** reloaded the model in Faster on the next chat, because it counted Less memory's file-mapped weights twice. It now keeps the mode the model loaded with, and moves to Less memory only when Faster no longer fits.
+- **Growing the context** checked too little memory: it left out the copy of the chat's memory held while growing. 8K → 32K on the 2B now needs about 143 MB, where 94 MB was counted before.
+- Turning picture reading off frees the image reader (about 365 MB plus its working memory).
+- Deleting a chat, or its memory file, while it's being written stops the answer first. Before, the turn wrote messages and a memory file for a chat that no longer existed.
+
+**Chats:**
+- A full chat, or a message too big for any chat, leaves a note in the chat. Before, a full chat only showed a dialog, which was missed when the chat wasn't open.
+- A chat that's re-read leaves out questions that never got an answer (stopped, failed or full), as its memory did. The system prompt now always opens the memory.
+- An answer cut short by an engine error says so.
+- **Summaries:**
+  - an empty chat can't be summarized (it made a nonsense summary);
+  - a last message over 24,000 characters keeps its end (the summary read nothing before);
+  - Stop makes no new chat;
+  - the summary reads the end of the chat that fits in 6,000 tokens, counted by the model, not guessed from characters.
+
+**Screens:**
+- Settings' number boxes no longer rewrite what's typed (typing 0, ., 3 showed 000, 0.00, 0.30). They take a dot or a comma in any language.
+- Status-bar icons show in light mode (they were white on white).
+- The New chat button no longer covers the last chat's Delete.
+- "Detail 512" shows Settings' own detail, and only when Fine detail would change something.
+- No stale speed beside "Saving the chat…".
+- The live token count no longer counts twice after growing mid-answer.
+- Notes show their Markdown, and `#hashtag` is no longer a heading.
+- A share the app can't read says so, instead of making an empty chat.
+
+**Downloads and files:**
+- A download whose `.part` file was already whole failed forever with HTTP 416. It's now checked and kept.
+- Download progress from the model and its image reader no longer overwrite each other.
+- Connections are closed.
+- Removed and leftover pictures, camera photos and snapshots are deleted at the next start.
+
+**Privacy and security:**
+- Chats never go to a cloud backup. Moving to a new phone (device-to-device) still brings everything.
+- Share-to reads only `content://` addresses.
+- The native bridge checks that each picture's bytes match its size.
+- Plain HTTP stays for the Wi-Fi computer, with a comment: the sha256 check protects the files.
+
+**Engine:**
+- New stop rules (`reset_cancel`, `set_cancellable`).
+- A token longer than 256 bytes is no longer dropped.
+- logcat gets llama.cpp's information, warnings and errors without its debug lines and the 75 loading-dot lines.
+- Unused code removed.
+
+**Build and tests:**
+- Lint runs at every change, and its warnings fail too. The owner's accepted exceptions are in `app/lint.xml`.
+- New build type `unsignedRelease` for GitHub Releases.
+- Tests:
+  - 217 JVM tests (1 skipped, opt-in), 8 instrumented tests, plus the opt-in engine test;
+  - the Mac engine check has 2 new Stop checks;
+  - tests use the current Compose test rules;
+  - device tests start with no models or chats;
+  - the fake engine follows the Stop rules.
+- Coverage minimums raised:
+  - JVM: 90.3% of lines (1,625 of 1,799) and 71.6% of branches (1,129 of 1,577);
+  - merged: 90.8% (1,633 of 1,799) and 72.4% (1,141 of 1,577).
+
+**Measured, not changed:** keeping the empty think block in past answers would skip the save step's re-read, but the 2B then wrote a stray `</think>` in 29 of 60 answers. The owner decided to keep the exact form for both models (`docs/RESULTS.md`).
+
 ## 0.2.0 (versionCode 4), 2026-12-29: minor
 
 - **Open-source licenses in the app:**

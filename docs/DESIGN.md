@@ -1,6 +1,6 @@
 # Bonsai Chat: design
 
-Version 0.2.0, 2026-12-29. This is the initial design document: how the app is built and why. For the owner's decisions see `docs/PLAN.md` (answers 1–34); for what each version does see `docs/APP.md` and `CHANGELOG.md`; for measurements see `docs/RESULTS.md`.
+Version 0.3.0, 2026-12-29. This is the design document: how the app is built and why. For the owner's decisions see `docs/PLAN.md` (answers 1–37); for what each version does see `docs/APP.md` and `CHANGELOG.md`; for measurements see `docs/RESULTS.md`.
 
 ## 1. What it is
 
@@ -55,19 +55,21 @@ An Android app for chatting with PrismML's Ternary Bonsai 2 language models (2B 
 | Background | `ChatService.kt` | Keeps answers and downloads alive when the app isn't on screen, with a Stop button. |
 | Licenses | `ui/LicensesScreen.kt`, `assets/licenses/` | Settings → Open-source licenses: everything in the APK that others wrote, with its license text (since 0.2.0). |
 
-**Why one process.** The plan considered a separate engine process. The app instead keeps the engine in its own process, kept alive by the foreground service. Every message and each chat's memory file is saved as soon as it exists, so a crash loses at most the answer being written.
+**Why one process.** The plan considered a separate engine process. The app instead keeps the engine in the app's own process, kept alive by the foreground service while it works. Every message and each chat's memory file is saved as soon as it exists, so a crash loses at most the answer being written.
 
 ## 3. A chat turn
 
 The model's "memory" of a chat is llama.cpp's state: the KV cache of the full-attention layers plus the fixed-size state of the linear-attention (Gated DeltaNet) layers. The app appends to it turn by turn instead of re-reading the whole chat:
 
-1. **Load** the chat's model and context if they aren't loaded, and its memory file `files/chats/<id>.state` if there is one. Without a memory file (deleted to save space, or a failed turn), the chat is re-read from its saved messages. The message being sent is left out of that re-read, because step 2 reads it.
-2. **Read the user turn**: `<|im_start|>user\n…<|im_end|>\n`, with the system prompt before the first turn. Each picture is one media marker (`<__media__>`), and attached files are quoted above the question.
+1. **Load** the chat's model and context if they aren't loaded, and its memory file `files/chats/<id>.state` if there is one. Without a memory file (deleted to save space, or a failed turn), the chat is re-read from its saved messages. The re-read leaves out the message being sent, because step 2 reads it, and questions that never got an answer (stopped, failed or too big), which the memory never kept (answer 36.6). A Stop pressed for an earlier turn is forgotten here.
+2. **Read the user turn**: `<|im_start|>user\n…<|im_end|>\n`, with the system prompt when the memory is empty. Each picture is one media marker (`<__media__>`), and attached files are quoted above the question.
 3. **Snapshot**: save the memory to `files/chats/<id>.snap`.
 4. **Answer prefix**: `<|im_start|>assistant\n<think>\n\n</think>\n\n` with thinking off, or `…<think>\n` with thinking on.
 5. **Write**, with PrismML's sampler settings (thinking off: temperature 0.7, top-p 0.8, top-k 20, presence penalty 1.5; on: 1.0, 0.95, 20, 1.0).
-6. **History form**: restore the snapshot and append `<|im_start|>assistant\n{answer}<|im_end|>\n`. That is how the GGUF template renders past turns: no thinking, no think tags. So the model's memory always equals what re-reading the chat would give, and thinking doesn't use up context.
-7. **Save** the memory file, the answer, and its numbers (tokens, speeds, time to first token, context used).
+6. **History form** ("Saving the chat…"): restore the snapshot and append `<|im_start|>assistant\n{answer}<|im_end|>\n`. That is how the GGUF template renders past turns: no thinking, no think tags. So the model's memory always equals what re-reading the chat would give, and thinking doesn't use up context. This step re-reads the answer: on the phone, about 13 s per 1,000 tokens with the 2B in Faster mode. Keeping the empty think block instead (no re-read) made the 2B write a stray `</think>` in 29 of 60 answers on the Mac, so both models keep the exact form (owner's decision, 2026-12-29; `docs/RESULTS.md`).
+7. **Save** the memory file, the answer, and its numbers (tokens, speeds, time to first token, context used). If the history form or the memory file fails, the memory file is deleted and a note says the chat will be re-read next time: a memory that doesn't match the chat is never kept.
+
+**Stopping** (answer 36.3). Stop works while the engine reads and writes (steps 1–5), and the screen shows it only then. A Stop stays asked until the next turn starts, so one pressed between reading and writing isn't lost. Steps 6–7 can't be stopped: in 0.2.0, a Stop there left the memory without the answer.
 
 User text, file contents and answers go through `ChatFormat.clean()`: a zero-width space breaks `<|`, `|>` and the media marker, so typed text can't act as a control token or a picture slot.
 
@@ -77,7 +79,8 @@ Chats start at 8K tokens and grow to 32K, then 100K (owner's answer 12).
 
 - **Before reading:** if the question plus the pictures' tokens plus 300 tokens of room won't fit, the context grows to the smallest size that fits.
 - **While writing:** if the answer fills the context, it grows and writing goes on where it stopped.
-- **Memory check:** growing needs the cache's extra memory plus 0.4 MB per 1,000 tokens of working memory. It must be under 80% of the memory Android reports as available. Example: 2B, 4-bit, 8K → 32K needs (3,456 bytes × 24,576 tokens) / 10⁶ = 84.9 MB of cache plus 9.8 MB, about 94 MB.
+- **Memory check:** while growing, the engine holds a copy of the chat's memory (at most the old cache plus the fixed state) and frees the old context before it makes the bigger one. So growing needs the new cache, plus the fixed state, plus 0.4 MB per 1,000 tokens of extra working memory (`MemoryPlan.growMb`). It must be under 80% of the memory Android reports as available. Example: 2B, 4-bit, 8K → 32K needs (3,456 bytes × 32,768 tokens) / 10⁶ = 113.2 MB of cache, plus 20 MB, plus 9.8 MB: about 143 MB. (0.2.0 counted only the cache's growth, 94 MB here, and left out the copy.)
+- **Too long for any chat:** a message that needs more than 100K tokens is refused with a note.
 - **When it can't grow:** the app says why and offers a new chat that starts with the model's summary of this one (answer 27A).
 
 **How growing works.** llama.cpp can't resize a context. The engine copies the chat's state out (`llama_state_seq_get_data`), makes a bigger context, and copies the state in.
@@ -94,17 +97,23 @@ That copy doesn't include the last token's *logits*: the model's scores for ever
 |---|---|
 | `files/models/*.gguf` | Model and image-reader files (2B: 517 MB + 365 MB; 4B: 1,275 MB + 367 MB). Downloads write `<name>.part` first. |
 | `files/chats/<id>.state` | Each chat's memory after its last answer. Never deleted automatically; Settings lists sizes and has "Delete chat". |
-| `files/chats/<id>.snap` | The snapshot during a turn. |
-| `files/images/*.jpg` | Pictures in messages, at most 1,536 pixels on the longest side. |
-| `cache/camera/` | Camera photos before they're imported (shared through a FileProvider). |
+| `files/chats/<id>.snap` | The snapshot during a turn. One left by a turn the app was closed in is deleted at the next start (`Cleanup`). |
+| `files/images/*.jpg` | Pictures in messages and drafts, at most 1,536 pixels on the longest side. One that no message uses, over an hour old, is deleted at the next start. |
+| `cache/camera/` | Camera photos before they're imported (shared through a FileProvider); deleted once copied. |
 | `shared_prefs/settings.xml` | Settings. |
 
 Uninstalling an app deletes all of its private storage. Bonsai Chat and Bonsai Bench each keep their own copies of the model files.
+
+**Backup** (answer 36.11): `res/xml/data_extraction_rules.xml` excludes every domain from cloud backup, so chats never leave the phone that way. Device-to-device transfer to a new phone keeps Android's default and brings chats, settings and models along.
+
+**Drafts:** what a chat's composer holds lives in `BonsaiApp`, one `Draft` per chat, not in the screen. A turn of the phone, or leaving and reopening the chat, keeps it; quitting the app doesn't.
 
 ### Database `chats.db`, version 1
 
 - `chats`: `id, title, model, kv_k, kv_v, n_ctx, think, system, created, updated, n_past` (`n_past` holds cache cells in use).
 - `messages`: `id, chat_id, role (user | assistant | note), text, thinking, images (JSON list of paths), files (JSON list of {name, text, note}), stats (JSON), created`, plus the index `messages_chat (chat_id, id)`.
+
+**Size limit** (answer 36.2): one message carries at most 350,000 characters, files included (`Media.MAX_MESSAGE_CHARS`, about 90K tokens); a longer file is cut to 340,000 (`MAX_FILE_CHARS`), so a question still fits. Android reads back at most 2 MB of one row; in 0.2.0 a 1.99 MB file made a 2.1 MB row, and the chat crashed whenever it was opened or deleted. Rows over 1.5 MB that an older version saved read back as a short note, and can be deleted.
 
 A schema change must raise the version and add an `onUpgrade` step. The instrumented test `DataDeviceTest.chatDatabaseVersion1Schema` pins version 1, the way StockSignal's migration test pins its schema.
 
@@ -113,7 +122,8 @@ A schema change must raise the version and add an `onUpgrade` step. The instrume
 - Downloads come from Hugging Face at pinned commits, or from a computer on the same Wi-Fi.
 - An interrupted download resumes with an HTTP Range request. The bytes already there are hashed first.
 - A finished file is kept only if its size and sha256 match PrismML's. Import (a file already on the phone) applies the same check.
-- Stop cancels the download's own coroutine; the `.part` file stays for a later resume.
+- Stop cancels the download's own coroutine; the `.part` file stays for a later resume. A `.part` that's already whole is checked and kept without asking the server (which would answer HTTP 416).
+- The notification's Stop stops every download and the answer (answer 36.4).
 
 ## 6. Memory
 
@@ -134,7 +144,8 @@ Example: 2B, Faster, 4-bit, 8K, no pictures: 646.6 + 28.3 + 20 + 30 + 3.3 + 120 
 
 **Faster or Less memory** (answer 32A):
 - *Faster* rearranges the weights for the CPU when the model loads: 2.8× faster reading and 1.8× faster writing on the S21 FE, for about a quarter more weight memory.
-- *Auto*, the default, picks Faster when its estimate fits in 90% of the available memory (counting the memory of a model already loaded), otherwise Less memory. It says which and why.
+- *Auto*, the default, picks Faster when its estimate fits in 90% of the available memory, otherwise Less memory, and says which and why. The memory a loaded model would give back counts as available, except Less memory's weights: they're mapped from the file, and Android already counts those pages as available (0.2.0 counted them twice and reloaded the model in Faster on the next chat).
+- Once loaded, Auto keeps the model's mode for later chats, with no reload (answer 36.5). It moves to Less memory only when Faster no longer fits.
 - The user's own choice always wins.
 
 **Engine settings for memory.**
@@ -148,13 +159,16 @@ Example: 2B, Faster, 4-bit, 8K, no pictures: 646.6 + 28.3 + 20 + 30 + 3.3 + 120 
 - **Engine thread:** `EngineManager` runs every turn, summary and release on one single-thread executor, so the engine is never used from two threads. Turns queue: a second chat waits ("Waiting: another chat is writing.").
 - **Downloads:** coroutines on `Dispatchers.IO`, one per file, tracked in a concurrent map.
 - **Screen updates:** the manager publishes `status`, `live` (the answer being written, at most about 12 updates a second), `busyChat`, `speedNote` and one-off `events` (notes, problems, "chat is full").
-- **Stop:** sets llama.cpp's abort flag. Writing stops after the current token and keeps what was written.
+- **Stop:** sets the engine's stop flag, which llama.cpp's abort callback reads. Writing stops after the current token and keeps what was written. The flag stays set until the next turn starts, and is ignored while a turn is saved (`stoppable`, section 3). `NativeEngine` guards the flag against the engine being closed at the same moment.
+- **Deleting:** a chat that's being written is stopped and deleted on the engine thread once its turn ends; others are deleted at once. Deleting a memory file also waits for the turn in progress, which would write it again (answer 36.8).
 - **Background:** the manager tells `ChatService` when work starts and ends. The service shows an ongoing notification with Stop and holds a partial wake lock (at most 3 hours). It ends when both the engine and the downloads are idle. If an answer finishes while no screen is visible, an "Answer ready" notification appears.
 
 ## 8. Errors
 
 - **A failed turn:** the problem becomes a note in the chat and a message on screen; nothing crashes. The engine's memory may then hold half a turn, so the next turn reloads the chat's saved memory file (or re-reads the chat).
 - **A failed read:** the memory goes back to the last saved state. "Stopped while reading." or "Couldn't read that: …" is noted.
+- **A full chat or a message too big for any chat:** a note in the chat says so, as well as the dialog on an open chat screen (answer 36.7).
+- **An answer cut short** by an engine error, or a memory that couldn't be saved: a note says so.
 - **Files that can't be read** (gone, no permission, damaged or password-protected PDFs, a full phone while importing) give a message instead of an exception.
 - **Downloads:** HTTP errors and checksum mismatches show on the Models screen; a bad file is deleted.
 
@@ -176,7 +190,8 @@ The kinds of tests StockSignal has, adapted. `AGENTS.md` says how to run them.
 | Instrumented UI and service | `src/androidTest/AppDeviceTest` | The real app on a phone or emulator: Download button, Delete chat, notifications. |
 | Schema | `DataDeviceTest` | Database version 1's shape; PDF text with Android's reader. |
 | On-device engine and measurement (opt-in) | `EngineOnDeviceTest` | The real engine with the 2B: an answer, growing while writing, read/write speed and memory in logcat. |
-| Native | `native/engine_test.cpp` (`tools/build_llama.sh mac-test`) | The C++ engine on the Mac CPU: turns, growth (also mid-answer), memory files, thinking, a picture. |
+| Native | `native/engine_test.cpp` (`tools/build_llama.sh mac-test`) | The C++ engine on the Mac CPU: turns, growth (also mid-answer), memory files, thinking, the Stop rules (a Stop before writing isn't lost; one while saving is ignored), a picture. |
+| Lint | `lintDebug`, warnings fail (`app/lint.xml` lists the owner's accepted exceptions) | API levels (0.2.0 called an Android 13 method on Android 12), insecure settings, deprecated APIs. |
 | Coverage | JaCoCo 0.8.13 | `jvmCoverageReport` (JVM tests) and `mergedDebugCoverageReport` (JVM plus instrumented), each with a verification task whose minimums only go up. |
 
 **Test helpers.**
@@ -192,12 +207,12 @@ Semantic versioning (`AGENTS.md`); every change raises `versionCode` by 1:
 - **minor:** a new feature or a change people will notice;
 - **patch:** fixes, tests, docs and internal changes.
 
-Test builds go to the phone as `build-out/serve/bonsai-chat-<version>.apk`, signed with the debug key so they sideload.
+Test builds go to the phone as `build-out/serve/bonsai-chat-<version>.apk`, signed with the debug key so they sideload. GitHub Releases get the `unsignedRelease` build (`assembleUnsignedRelease`): the same app with no signature, which the owner signs (decision 37).
 
 ## 11. Open questions and limits
 
 - **GPU:** Vulkan crashed on the Adreno 660 with every memory setting tried. Retry with a later llama.cpp (answer 33A).
 - **Drafting:** n-gram drafting gave +10% only when copying text; the 4B's draft layer isn't measured on a phone.
-- **Auto near the limit:** Auto decides at each turn. When free memory hovers right at the threshold, the mode can flip and the model reload between turns. That costs time, not correctness. A "stick with the loaded mode" rule would avoid it, but is not decided.
+- **Auto near the limit:** decided in 0.3.0: Auto keeps the loaded mode (section 6).
 - **Memory numbers on the phone:** the estimates are calibrated on the Mac and Bonsai Bench runs. The app's own numbers on the S21 FE (it should need about 480 MB less than Bonsai Bench) are still to be measured.
 - **Not yet tried on the phone:** camera, PDF, real growth to 32K and 100K, the summary, background notifications.

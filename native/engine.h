@@ -37,8 +37,7 @@ struct Stats {
   int gen_tokens = 0;         // tokens written in the last generate
   double gen_ms = 0;
   double first_token_ms = 0;  // from generate() start to the first token
-  bool hit_limit = false;     // stopped by max_tokens
-  bool cancelled = false;
+  bool cancelled = false;     // the last generate() stopped for cancel() or on_piece
 };
 
 class Engine {
@@ -54,7 +53,6 @@ class Engine {
   bool new_context(int n_ctx, const std::string& type_k, const std::string& type_v);
   bool load_image_reader(const std::string& mmproj_path, int image_tokens);
   void free_image_reader();
-  bool has_image_reader() const { return mtmd_ != nullptr; }
   int image_tokens() const { return image_tokens_; }
 
   // Appends formatted chat text (special tokens such as <|im_start|> are parsed).
@@ -69,7 +67,16 @@ class Engine {
   // text as it is written; returning false stops. The end token is not added to the
   // cache: the caller appends the turn's closing text.
   bool generate(const Sampling& s, int max_tokens, const std::function<bool(const std::string&)>& on_piece);
+
+  // Stopping. cancel() (any thread) asks the current and later reads and writes to stop;
+  // it stays asked until reset_cancel(), so a Stop pressed between two calls isn't lost.
+  // While not cancellable (the app saving a turn), a cancel() is kept but ignored.
   void cancel() { cancel_ = true; }
+  void reset_cancel() { cancel_ = false; }
+  void set_cancellable(bool on) { cancellable_ = on; }
+  bool stopping() const { return cancel_ && cancellable_; }
+  // Records an error for the caller (the JNI bridge rejects bad input this way).
+  bool reject(const std::string& msg) { return fail(msg); }
 
   // Model memory of the conversation.
   bool save_state(const std::string& path);
@@ -87,8 +94,6 @@ class Engine {
   int n_ctx() const;
   const Stats& stats() const { return stats_; }
   const std::string& error() const { return error_; }
-  std::string kv_type_k() const { return type_k_; }
-  std::string kv_type_v() const { return type_v_; }
   int count_tokens(const std::string& text) const;
 
  private:
@@ -110,6 +115,7 @@ class Engine {
   // app grows the context in the middle of an answer. The next generate() samples from them.
   std::vector<float> carried_logits_;
   std::atomic<bool> cancel_{false};
+  std::atomic<bool> cancellable_{true};
   Stats stats_;
   std::string error_;
 };

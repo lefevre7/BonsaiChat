@@ -8,12 +8,12 @@ An Android app for chatting with PrismML's Ternary Bonsai 2 (2B or 4B) on the ph
 - `docs/APP.md`: what the current version does;
 - `CHANGELOG.md`: every version.
 
-**Status (2026-12-29):** Bonsai Chat 0.2.0 (versionCode 4), which adds the open-source licenses screen. It is checked on the Mac (engine), on the JVM (167 tests) and on the 4GB_Ram emulator (8 instrumented tests, plus the opt-in engine test). It has not been tried on the owner's phone yet.
+**Status (2026-12-29):** Bonsai Chat 0.3.0 (versionCode 5): the fixes from the 0.1.1 review (`docs/PLAN.md` decision 36) and an unsigned build for GitHub Releases. It is checked on the Mac (engine), on the JVM, with lint, and on the 4GB_Ram emulator (instrumented tests plus the opt-in engine test). It has not been tried on the owner's phone yet.
 
 ## Every change (each PR, or each commit to main)
 
 1. **Run the tests**, and don't commit while any fails:
-   - always: `./gradlew --offline testDebugUnitTest jvmCoverageVerification`;
+   - always: `./gradlew --offline testDebugUnitTest jvmCoverageVerification lintDebug` (lint warnings fail too; an exception needs the owner's OK and a reason in `app/lint.xml`);
    - when screens, the service, storage or the engine manager change: also `./gradlew --offline mergedDebugCoverageVerification`, with an emulator or phone connected (see "Run the tests");
    - when `native/` changes: also `tools/build_llama.sh mac-test` (all PASS), then `tools/build_llama.sh jni`, then the opt-in engine test on an emulator or phone.
 2. **Bump the version** in `app/build.gradle.kts`: `versionCode` goes up by 1, and `versionName` goes up by one of:
@@ -59,9 +59,10 @@ Use Android Studio's Java for every Gradle command:
    The script never downloads. Set `ANDROID_NDK` if the NDK isn't in `~/Library/Android/sdk/ndk/28.2.13676358`; `README.md` says where the sources come from.
 2. **The app:**
    - Release, for the phone: `./gradlew --no-daemon --offline assembleRelease` makes `app/build/outputs/apk/release/app-release.apk`. It's signed with the debug key so it sideloads; app id `io.github.lefevre7.bonsaichat`.
+   - Unsigned release, for GitHub Releases: `./gradlew --no-daemon --offline assembleUnsignedRelease` makes `app/build/outputs/apk/unsignedRelease/app-unsignedRelease-unsigned.apk`: the same app with no signature, for the owner to sign. Copy it to `build-out/release/bonsai-chat-<version>-unsigned.apk` with its sha256. It can't be installed until it's signed, and a phone with the debug-signed build must uninstall that first (different signatures).
    - Debug: `./gradlew --no-daemon --offline assembleDebug` makes a separate app, `io.github.lefevre7.bonsaichat.debug` ("Bonsai Chat (debug)"), with coverage turned on. Tests use this one.
 3. **On the emulator:**
-   - start it: `~/Library/Android/sdk/emulator/emulator -avd 4GB_Ram -no-window -no-audio -no-snapshot-save` (API 36, arm64, 6 GB of storage, about 5 GB free after the 2026-12-29 wipe);
+   - start it: `~/Library/Android/sdk/emulator/emulator -avd 4GB_Ram -no-window -no-audio -no-snapshot-save -gpu swiftshader_indirect` (API 36, arm64, 2 GB of memory despite its name, 6 GB of storage, about 5 GB free after the 2026-12-29 wipe). `swiftshader_indirect` draws on the CPU and leaves the Mac's GPU to the looped-Bonsai study;
    - it cold-boots in about 25 s. Keep `-no-snapshot-save`: a saved Quickboot state costs 2 GB on the Mac and makes the emulator forget everything written after it (see Gotchas);
    - install: `adb install -r app/build/outputs/apk/release/app-release.apk`.
    - Models can be pushed instead of downloaded. Push the file to `/data/local/tmp/`, then use the app's Import button, or the engine test's copy step.
@@ -76,6 +77,7 @@ Use Android Studio's Java for every Gradle command:
 | What | Command | Needs |
 |---|---|---|
 | JVM tests (unit, parameterized, MockK, coroutines, Robolectric, Compose UI, MockWebServer, integration) | `./gradlew --offline testDebugUnitTest` | nothing; about 1 minute |
+| Lint (warnings fail too) | `./gradlew --offline lintDebug` (report: `app/build/reports/lint-results-debug.html`; accepted exceptions: `app/lint.xml`) | nothing |
 | JVM coverage report and minimums | `./gradlew --offline jvmCoverageVerification` (report: `app/build/reports/jacoco/jvmCoverageReport/html/index.html`) | nothing |
 | Instrumented tests (UI, notifications, database schema, PDF) | `./gradlew --offline connectedDebugAndroidTest` | an emulator or phone; installs and then uninstalls the debug app only |
 | Merged coverage and minimums | `./gradlew --offline mergedDebugCoverageVerification` (report: `app/build/reports/jacoco/mergedDebugCoverageReport/html/index.html`) | an emulator or phone |
@@ -128,6 +130,10 @@ Use Android Studio's Java for every Gradle command:
 - **Compose tests:**
   - The New chat button (an extended FAB) keeps its label outside the merged semantics tree: find it with `useUnmergedTree = true`.
   - Find dialog buttons with `hasAnyAncestor(isDialog())` when the screen behind has the same text.
+  - The rules come from `androidx.compose.ui.test.junit4.v2` (the older ones are deprecated). A text box whose text changes as it's typed in is found by its place (`onAllNodes(hasSetTextAction())[i]`), not by its text.
+- **Stop rules:** a Stop (`Llm.cancel`) stays until `resetCancel()`, which the manager calls as each turn's reading starts, and is ignored while the manager saves a turn (`setCancellable(false)`). `FakeLlm` follows the same rules; its `onRead` hook lets a test press Stop in the middle of a read.
+- **Device tests start empty:** `AppDeviceTest` deletes the debug app's models and chats before and after each test. Pushed models for the engine test stay in `/data/local/tmp/bonsai-chat/`.
+- **Drafts:** each chat's composer lives in `BonsaiApp.draft(id)`, not in the screen, so a turn of the phone keeps it.
 - **Device test reports:** AGP's XML report lists a JUnit assumption failure (a skipped test) as a failure, though the build passes. That's why the engine test is left out with an annotation (`@OnDeviceEngine`) instead of skipped.
 - **Broken test results:** a crashed test run can leave Gradle's binary results unreadable ("Java heap space" in `getPreviousFailedTestClasses`). Delete `app/build/test-results/testDebugUnitTest` and run again.
 - **No saved logits:** this llama.cpp keeps no logits in any saved state. `Engine::grow_context` carries the last token's logits itself, so writing can go on after growing mid-answer (0.1.0 aborted there).

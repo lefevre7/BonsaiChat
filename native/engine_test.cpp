@@ -12,7 +12,6 @@
 
 #include "engine.h"
 
-#define STB_IMAGE_IMPLEMENTATION_NOT_NEEDED
 using bonsai::Engine;
 
 static std::string user_turn(const std::string& sys, bool first, const std::string& content) {
@@ -126,6 +125,27 @@ int main(int argc, char** argv) {
 
   Turn t5 = ask(e, work, false, "Is 17 a prime number? Think it through, then answer yes or no.", true, 1500);
   check(!t5.thinking.empty() && (t5.answer.find("es") != std::string::npos), "thinking on: thinks, then answers yes");
+
+  // Stopping (the app's rules since 0.2.0): a Stop pressed between reading and writing stops the
+  // writing, and a Stop while the app saves the turn is ignored, so the saved memory is whole.
+  {
+    e.reset_cancel();
+    e.set_cancellable(true);
+    check(e.eval_text(user_turn("You are a helpful assistant.", false, "Say hello.") + gen_prompt(false)),
+          "read a question for the stop checks");
+    e.cancel();  // pressed after the read, before generate() starts
+    bonsai::Sampling s;
+    s.seed = 1;
+    std::string out;
+    bool ok = e.generate(s, 50, [&](const std::string& p) { out += p; return true; });
+    check(ok && e.stats().cancelled && e.stats().gen_tokens == 0, "a Stop pressed before writing isn't forgotten");
+    e.set_cancellable(false);
+    e.cancel();  // pressed while saving
+    int before = e.n_tokens();
+    check(e.eval_text(history_turn("Hello!")) && e.n_tokens() > before, "a Stop while saving is ignored");
+    e.reset_cancel();
+    e.set_cancellable(true);
+  }
 
   // Growing while writing: the answer fills the context, the context grows, and writing goes on
   // where it stopped (the app does this when an answer outgrows 8K or 32K).

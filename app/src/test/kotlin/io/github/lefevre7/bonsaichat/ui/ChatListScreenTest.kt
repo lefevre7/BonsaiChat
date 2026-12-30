@@ -4,7 +4,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -18,6 +18,8 @@ import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 
 @RunWith(AndroidJUnit4::class)
 class ChatListScreenTest {
@@ -118,4 +120,18 @@ class ChatListScreenTest {
     assertEquals("32K", ctxLabel(32768))
     assertEquals("100K", ctxLabel(100_000))
   }
+
+  @Test
+  fun `deleting a chat also drops its draft and the draft's pictures`() {
+    val id = TestData.chat(app.db, "Trip")
+    val pic = java.io.File(app.cacheDir, "draft.jpg").apply { writeText("a picture") }
+    app.draft(id).images += pic
+    show()
+    compose.onNodeWithContentDescription("Delete chat").performClick()
+    compose.onNode(hasText("Delete") and hasAnyAncestor(isDialog())).performClick()
+    assertNull(app.db.chat(id))
+    assertFalse(pic.exists())
+    assertTrue(app.draft(id).images.isEmpty())
+  }
+
 }

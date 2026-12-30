@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import io.github.lefevre7.bonsaichat.BonsaiApp
 import io.github.lefevre7.bonsaichat.ChatService
 import io.github.lefevre7.bonsaichat.data.Catalog
+import io.github.lefevre7.bonsaichat.data.Download
 import io.github.lefevre7.bonsaichat.data.ModelFile
 import io.github.lefevre7.bonsaichat.data.ModelInfo
 import io.github.lefevre7.bonsaichat.util.MemoryInfo
@@ -71,7 +72,7 @@ fun ModelsScreen(app: BonsaiApp, back: () -> Unit) {
     }
     app.models.download(m, settings.imageReader, source,
                         onStart = { ChatService.start(app, "Downloading ${m.title}") },
-                        onIdle = { ChatService.idle(app, "downloads") })
+                        onIdle = { ChatService.idle(app) })
   }
 
   Scaffold(topBar = {
@@ -124,7 +125,7 @@ fun ModelsScreen(app: BonsaiApp, back: () -> Unit) {
 }
 
 @Composable
-private fun FileRow(app: BonsaiApp, f: ModelFile, d: io.github.lefevre7.bonsaichat.data.Download?, label: String, has: Boolean) {
+private fun FileRow(app: BonsaiApp, f: ModelFile, d: Download?, label: String, has: Boolean) {
   Column {
     Text("$label: ${f.name} · ${f.bytes / 1_000_000} MB · " + when {
       has -> "on the phone"

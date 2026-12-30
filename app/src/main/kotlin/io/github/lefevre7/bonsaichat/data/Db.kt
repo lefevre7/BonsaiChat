@@ -9,6 +9,7 @@ import io.github.lefevre7.bonsaichat.util.TextFile
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -64,7 +65,7 @@ class Db(private val c: Context) : SQLiteOpenHelper(c, "chats.db", null, 1) {
   fun snapFile(chatId: Long) = File(chatsDir(), "$chatId.snap")
 
   private fun bump() {
-    _version.value++
+    _version.update { it + 1 }  // writes come from the screen and the engine thread
   }
 
   private fun Cursor.chat() = Chat(
@@ -108,7 +109,10 @@ class Db(private val c: Context) : SQLiteOpenHelper(c, "chats.db", null, 1) {
   fun setThink(id: Long, think: Boolean) = updateChat(id, ContentValues().apply { put("think", if (think) 1 else 0) })
 
   fun deleteChat(id: Long) {
-    for (m in messages(id)) m.images.forEach { File(it).delete() }
+    // Only the picture lists: a row too big to load (0.1.x had no size limit) can still be deleted.
+    readableDatabase.rawQuery("SELECT images FROM messages WHERE chat_id = ?", arrayOf(id.toString())).use { cur ->
+      while (cur.moveToNext()) strings(cur.getString(0)).forEach { File(it).delete() }
+    }
     writableDatabase.delete("messages", "chat_id = ?", arrayOf(id.toString()))
     writableDatabase.delete("chats", "id = ?", arrayOf(id.toString()))
     stateFile(id).delete()
@@ -122,17 +126,33 @@ class Db(private val c: Context) : SQLiteOpenHelper(c, "chats.db", null, 1) {
     updateChat(id, ContentValues().apply { put("n_past", 0) })
   }
 
+  /**
+   * A chat's messages, oldest first. A text or file list over [MAX_FIELD_BYTES] (only possible
+   * from 0.1.x, which had no attachment limit) reads as a short note instead: Android can't
+   * load a row over 2 MB, and the whole chat would fail to open.
+   */
   fun messages(chatId: Long): List<Message> =
     readableDatabase.rawQuery(
-      "SELECT id, chat_id, role, text, thinking, images, files, stats, created FROM messages WHERE chat_id = ? ORDER BY id",
+      "SELECT id, chat_id, role, " +
+        "CASE WHEN $TEXT_BYTES > $MAX_FIELD_BYTES THEN NULL ELSE text END, thinking, images, " +
+        "CASE WHEN $FILES_BYTES > $MAX_FIELD_BYTES THEN NULL ELSE files END, stats, created, " +
+        "$TEXT_BYTES > $MAX_FIELD_BYTES, $FILES_BYTES > $MAX_FIELD_BYTES " +
+        "FROM messages WHERE chat_id = ? ORDER BY id",
       arrayOf(chatId.toString())).use { cur ->
       buildList {
         while (cur.moveToNext()) add(Message(
-          cur.getLong(0), cur.getLong(1), cur.getString(2) ?: "", cur.getString(3) ?: "", cur.getString(4) ?: "",
-          strings(cur.getString(5)), textFiles(cur.getString(6)),
+          cur.getLong(0), cur.getLong(1), cur.getString(2) ?: "",
+          if (cur.getInt(9) != 0) TOO_BIG else cur.getString(3) ?: "", cur.getString(4) ?: "",
+          strings(cur.getString(5)),
+          if (cur.getInt(10) != 0) listOf(TextFile("attachment", "", TOO_BIG)) else textFiles(cur.getString(6)),
           cur.getString(7)?.let { runCatching { JSONObject(it) }.getOrNull() }, cur.getLong(8)))
       }
     }
+
+  /** Whether the chat has any user message yet (its first one names the chat). */
+  fun hasUserMessages(chatId: Long): Boolean =
+    readableDatabase.rawQuery("SELECT 1 FROM messages WHERE chat_id = ? AND role = 'user' LIMIT 1", arrayOf(chatId.toString()))
+      .use { it.moveToFirst() }
 
   fun addMessage(m: Message): Long {
     val id = writableDatabase.insert("messages", null, ContentValues().apply {
@@ -149,8 +169,21 @@ class Db(private val c: Context) : SQLiteOpenHelper(c, "chats.db", null, 1) {
     return id
   }
 
+  /** Every picture a message uses (paths). */
+  fun allImagePaths(): Set<String> = readableDatabase.rawQuery("SELECT images FROM messages", null).use { cur ->
+    buildSet { while (cur.moveToNext()) addAll(strings(cur.getString(0))) }
+  }
+
   fun memoryBytes(chatId: Long): Long = stateFile(chatId).length()
   fun totalMemoryBytes(): Long = chatsDir().listFiles()?.filter { it.name.endsWith(".state") }?.sumOf { it.length() } ?: 0L
+
+  companion object {
+    /** Longest text or file list read back from a row, in UTF-8 bytes (how Android holds it); see [messages]. */
+    const val MAX_FIELD_BYTES = 1_500_000
+    private const val TEXT_BYTES = "length(CAST(text AS BLOB))"
+    private const val FILES_BYTES = "length(CAST(files AS BLOB))"
+    const val TOO_BIG = "(too big to show: this message was saved by an older version without a size limit)"
+  }
 
   private fun textFiles(json: String?): List<TextFile> = runCatching {
     JSONArray(json ?: "[]").let { a -> List(a.length()) { i -> a.getJSONObject(i).let { TextFile(it.optString("name"), it.optString("text"), it.optString("note")) } } }

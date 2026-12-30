@@ -14,6 +14,9 @@ import java.io.File
  *  - generate() writes [reply] a word at a time (one token each), stops when the context is
  *    full (returns false, "the context is full"), and goes on from there after growContext();
  *  - a stop (cancel, or [stopAfter]) returns true with stats().cancelled, as the engine does;
+ *  - Stop follows the engine's rules: cancel() stays until resetCancel(), is ignored while not
+ *    cancellable (the manager saving a turn), and a read it interrupts fails with "stopped".
+ *    [onRead] runs as each read starts, so a test can press Stop in the middle of one;
  *  - saveState/loadState write and read the memory to a file.
  * [calls] lists what was asked of it, in order.
  */
@@ -27,6 +30,11 @@ open class FakeLlm(var reply: String = "The answer is 1000.") : Llm {
   var growOk = true
   /** Acts as if Stop was pressed once this many tokens of the reply are written (-1: never). */
   var stopAfter = -1
+  /** Writing fails with [writeError] after this many tokens (-1: never), as a decode error would. */
+  var failWritingAfter = -1
+  var writeError = "decode failed (-3)"
+  /** saveState fails for a file with this name (for example "7.state"). */
+  var failSaving = ""
 
   val memory = StringBuilder()
   val calls = mutableListOf<String>()
@@ -37,16 +45,21 @@ open class FakeLlm(var reply: String = "The answer is 1000.") : Llm {
   var lastMaxTokens = 0
   var closed = false
 
+  /** Runs as each read starts (with the text): a test can call the manager's stop() here. */
+  var onRead: ((String) -> Unit)? = null
+
   private var replyPos = 0
   private var stopRequested = false
-  private var last = EngineStats(0, 0.0, 0, 0.0, 0.0, hitLimit = false, cancelled = false)
+  var cancellable = true
+    private set
+  private var last = EngineStats(0, 0.0, 0, 0.0, 0.0, cancelled = false)
+  private val stopping get() = stopRequested && cancellable
 
   override var nCtx = 0
     protected set
   override var imageTokens = 0
     protected set
   override var nTokens = 0
-  override val nPast: Int get() = nTokens
   override var error = ""
     protected set
 
@@ -109,7 +122,11 @@ open class FakeLlm(var reply: String = "The answer is 1000.") : Llm {
 
   private fun read(text: String, cells: Int): Boolean {
     replyPos = 0  // a new read: the next answer starts from the beginning
-    stopRequested = false
+    onRead?.invoke(text)
+    if (stopping) {
+      error = "stopped"
+      return false
+    }
     if (!readOk) {
       error = readError
       return false
@@ -128,19 +145,22 @@ open class FakeLlm(var reply: String = "The answer is 1000.") : Llm {
     calls += "generate"
     lastSampler = s
     lastMaxTokens = maxTokens
-    stopRequested = false  // the engine forgets a stop pressed before it started writing
     val pieces = Regex("\\S+\\s*").findAll(reply).map { it.value }.toList()
     var n = 0
     var ok = true
     var cancelled = false
-    var hitLimit = false
     while (n < maxTokens && replyPos < pieces.size) {
-      if (stopRequested || (stopAfter >= 0 && replyPos >= stopAfter)) {
+      if (stopping || (stopAfter >= 0 && replyPos >= stopAfter)) {
         cancelled = true
         break
       }
       if (nTokens + 1 > nCtx) {
         error = "the context is full"
+        ok = false
+        break
+      }
+      if (failWritingAfter in 0..n) {
+        error = writeError
         ok = false
         break
       }
@@ -150,9 +170,8 @@ open class FakeLlm(var reply: String = "The answer is 1000.") : Llm {
       nTokens++
       n++
       if (cancelled) break
-      if (n == maxTokens) hitLimit = true
     }
-    last = last.copy(genTokens = n, genMs = n * 40.0, firstTokenMs = 40.0, hitLimit = hitLimit, cancelled = cancelled)
+    last = last.copy(genTokens = n, genMs = n * 40.0, firstTokenMs = 40.0, cancelled = cancelled)
     return ok
   }
 
@@ -161,8 +180,20 @@ open class FakeLlm(var reply: String = "The answer is 1000.") : Llm {
     stopRequested = true
   }
 
+  override fun resetCancel() {
+    stopRequested = false
+  }
+
+  override fun setCancellable(on: Boolean) {
+    cancellable = on
+  }
+
   override fun saveState(path: String): Boolean {
     calls += "save ${File(path).name}"
+    if (File(path).name == failSaving) {
+      error = "could not save the chat memory"
+      return false
+    }
     File(path).writeText("$nTokens\n$memory")
     return true
   }

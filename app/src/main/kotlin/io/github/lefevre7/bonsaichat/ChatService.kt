@@ -8,13 +8,15 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
 
 /**
  * A foreground service while the engine writes or reads, or a model downloads, so Android keeps
- * the app running in the background (owner's answer 20). Its notification has a Stop button.
+ * the app running in the background (owner's answer 20). Its notification's Stop button stops
+ * the answer and the downloads (owner's answer 4A).
  */
 class ChatService : Service() {
   private var wake: PowerManager.WakeLock? = null
@@ -26,11 +28,12 @@ class ChatService : Service() {
     when (intent?.action) {
       ACTION_STOP -> {
         app.engine.stop()
+        app.models.cancelAll()
         return START_NOT_STICKY
       }
       ACTION_IDLE -> {
-        val other = intent.getStringExtra("who")
-        if ((other == "engine" && !app.models.busy) || (other == "downloads" && app.engine.busyChat.value < 0)) {
+        // Asked when the engine or the downloads go idle; the service ends once both are.
+        if (!app.engine.busy && !app.models.busy) {
           stopForeground(STOP_FOREGROUND_REMOVE)
           wake?.let { if (it.isHeld) it.release() }
           stopSelf()
@@ -39,7 +42,9 @@ class ChatService : Service() {
       }
     }
     val title = intent?.getStringExtra("title") ?: "Working"
-    startForeground(ID, notification(title), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+    // Android 14 added the special-use type; before it, the manifest's type applies.
+    if (Build.VERSION.SDK_INT >= 34) startForeground(ID, notification(title), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+    else startForeground(ID, notification(title))
     if (wake == null) {
       wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bonsaichat:work")
     }
@@ -83,8 +88,9 @@ class ChatService : Service() {
       ContextCompat.startForegroundService(c, Intent(c, ChatService::class.java).putExtra("title", title))
     }
 
-    fun idle(c: Context, who: String) {
-      runCatching { c.startService(Intent(c, ChatService::class.java).setAction(ACTION_IDLE).putExtra("who", who)) }
+    /** The engine or the downloads went idle: the service ends if nothing else runs. */
+    fun idle(c: Context) {
+      runCatching { c.startService(Intent(c, ChatService::class.java).setAction(ACTION_IDLE)) }
     }
 
     /** "Your answer is ready", when it finished while the app was in the background. */

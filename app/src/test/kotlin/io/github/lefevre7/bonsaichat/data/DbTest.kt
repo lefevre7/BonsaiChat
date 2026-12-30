@@ -123,4 +123,31 @@ class DbTest {
     assertNull(m.stats)
     assertNotNull(db.chat(id))
   }
+
+  @Test
+  fun `a row too big to read (saved by 0_1_x) opens as a note and can still be deleted`() {
+    // 0.2.0 and before had no attachment limit: a 1.99 MB file made a 2.1 MB row, which crashed the chat and its Delete.
+    val id = TestData.chat(db, "Big")
+    val pic = File(app.filesDir, "images/big-chat.jpg").apply { parentFile!!.mkdirs(); writeText("a picture") }
+    db.addMessage(Message(0, id, "user", "Summarize this.", images = listOf(pic.path),
+                          files = listOf(TextFile("big.txt", "é".repeat(800_000)))))  // 1.6 MB in UTF-8
+    db.addMessage(Message(0, id, "assistant", "x".repeat(10)))
+    val msgs = db.messages(id)
+    assertEquals(listOf(TextFile("attachment", "", Db.TOO_BIG)), msgs[0].files)
+    assertEquals("Summarize this.", msgs[0].text)
+    assertEquals("x".repeat(10), msgs[1].text)
+    db.deleteChat(id)
+    assertNull(db.chat(id))
+    assertFalse(pic.exists())
+  }
+
+  @Test
+  fun `whether a chat has a question yet, and every picture in use`() {
+    val id = TestData.chat(db, messages = arrayOf("note" to "a note"))
+    assertFalse(db.hasUserMessages(id))
+    db.addMessage(Message(0, id, "user", "Hi", images = listOf("/a.jpg", "/b.jpg")))
+    db.addMessage(Message(0, TestData.chat(db), "user", "Hi", images = listOf("/c.jpg")))
+    assertTrue(db.hasUserMessages(id))
+    assertEquals(setOf("/a.jpg", "/b.jpg", "/c.jpg"), db.allImagePaths())
+  }
 }

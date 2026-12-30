@@ -10,7 +10,6 @@ import io.github.lefevre7.bonsaichat.testutil.TestData
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
-import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -44,7 +43,7 @@ class ChatServiceTest {
   @Test
   fun `the engine going idle ends the service when nothing is downloading`() {
     val controller = start("Writing an answer")
-    controller.withIntent(Intent(app, ChatService::class.java).setAction("idle").putExtra("who", "engine")).startCommand(0, 2)
+    controller.get().onStartCommand(Intent(app, ChatService::class.java).setAction("idle"), 0, 2)
     assertTrue(shadowOf(controller.get()).isStoppedBySelf)
     assertFalse(ShadowPowerManager.getLatestWakeLock().isHeld)
   }
@@ -53,24 +52,26 @@ class ChatServiceTest {
   fun `the engine going idle keeps the service while a model downloads`() {
     app.models = mockk<ModelStore>(relaxed = true) { every { busy } returns true }
     val controller = start("Downloading Bonsai 2 2B")
-    controller.withIntent(Intent(app, ChatService::class.java).setAction("idle").putExtra("who", "engine")).startCommand(0, 2)
+    controller.get().onStartCommand(Intent(app, ChatService::class.java).setAction("idle"), 0, 2)
     assertFalse(shadowOf(controller.get()).isStoppedBySelf)
   }
 
   @Test
   fun `downloads going idle keep the service while the engine writes`() {
-    app.engine = mockk<EngineManager>(relaxed = true) { every { busyChat } returns MutableStateFlow(7L) }
+    app.engine = mockk<EngineManager>(relaxed = true) { every { busy } returns true }
     val controller = start("Writing an answer")
-    controller.withIntent(Intent(app, ChatService::class.java).setAction("idle").putExtra("who", "downloads")).startCommand(0, 2)
+    controller.get().onStartCommand(Intent(app, ChatService::class.java).setAction("idle"), 0, 2)
     assertFalse(shadowOf(controller.get()).isStoppedBySelf)
   }
 
   @Test
-  fun `Stop in the notification stops the engine`() {
+  fun `Stop in the notification stops the answer and the downloads`() {
     app.engine = mockk(relaxed = true)
+    app.models = mockk(relaxed = true)
     val controller = start("Writing an answer")
-    controller.withIntent(Intent(app, ChatService::class.java).setAction("stop")).startCommand(0, 2)
+    controller.get().onStartCommand(Intent(app, ChatService::class.java).setAction("stop"), 0, 2)
     verify { app.engine.stop() }
+    verify { app.models.cancelAll() }
   }
 
   @Test
@@ -85,9 +86,8 @@ class ChatServiceTest {
     ChatService.start(app, "Downloading")
     val started = shadowOf(app).nextStartedService
     assertEquals("Downloading", started.getStringExtra("title"))
-    ChatService.idle(app, "downloads")
-    val idle = shadowOf(app).nextStartedService
-    assertEquals("idle" to "downloads", idle.action to idle.getStringExtra("who"))
+    ChatService.idle(app)
+    assertEquals("idle", shadowOf(app).nextStartedService.action)
   }
 
   @Test

@@ -8,7 +8,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -18,8 +18,10 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.rule.GrantPermissionRule
+import io.github.lefevre7.bonsaichat.data.Catalog
 import io.github.lefevre7.bonsaichat.data.KvChoice
 import org.junit.After
+import org.junit.Before
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -41,8 +43,17 @@ class AppDeviceTest {
 
   private val app: BonsaiApp get() = ApplicationProvider.getApplicationContext()
 
+  // Each test starts and ends with no models and no chats, whatever the debug app held before
+  // (owner's answer 18A: an earlier run's model made the Download test fail).
+  @Before
+  fun startEmpty() {
+    cleanUp()
+    compose.waitForIdle()
+  }
+
   @After
   fun cleanUp() {
+    for (m in Catalog.models) app.models.delete(m)
     for (c in app.db.chats()) app.db.deleteChat(c.id)
   }
 
@@ -87,7 +98,7 @@ class AppDeviceTest {
     waitFor { nm.activeNotifications.any { it.id == 1 } }
     val n = nm.activeNotifications.first { it.id == 1 }.notification
     assertTrue(n.extras.getCharSequence("android.text").toString() == "Writing an answer")
-    ChatService.idle(app, "engine")
+    ChatService.idle(app)
     waitFor { nm.activeNotifications.none { it.id == 1 } }
   }
 

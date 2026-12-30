@@ -14,7 +14,9 @@ import android.os.ParcelFileDescriptor
 import android.os.ext.SdkExtensions
 import android.provider.OpenableColumns
 import io.github.lefevre7.bonsaichat.engine.RgbImage
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.util.UUID
 
 /** A text attachment: a file's name and its text. */
@@ -23,6 +25,17 @@ data class TextFile(val name: String, val text: String, val note: String = "")
 object Media {
   /** Longest side kept for a stored picture; the image reader shrinks it further to its token budget. */
   private const val MAX_SIDE = 1536
+
+  /**
+   * Most text one message can carry, files included: about 90K tokens, what the biggest chat
+   * (100K) can read with room to answer (owner's answer 2A). It also keeps each saved message
+   * well under the 2 MB Android can read back from one database row.
+   */
+  const val MAX_MESSAGE_CHARS = 350_000
+
+  /** Most text one file keeps: a message's limit less room for the question asked about it. */
+  const val MAX_FILE_CHARS = 340_000
+  const val CUT_NOTE = "Cut to the first 340,000 characters (about 85K tokens), so it fits in a message with your question."
 
   fun imagesDir(c: Context) = File(c.filesDir, "images").apply { mkdirs() }
 
@@ -86,17 +99,36 @@ object Media {
     } ?: uri.lastPathSegment ?: "file"
 
   /**
-   * Reads a text or PDF attachment (owner's answer 19B). Text files are capped at 2 MB. Null when
-   * the file can't be read (gone, no permission, a damaged or password-protected PDF).
+   * Reads a text or PDF attachment (owner's answer 19B), cut to [MAX_FILE_CHARS] with a note.
+   * Null when the file can't be read (gone, no permission, a damaged or password-protected PDF).
    */
   fun readTextFile(c: Context, uri: Uri): TextFile? = runCatching { readOrThrow(c, uri) }.getOrNull()
+
+  /** A text attachment, cut to [MAX_FILE_CHARS] with a note when it's longer. */
+  fun capped(name: String, text: String, note: String = "", cut: Boolean = false): TextFile =
+    if (cut || text.length > MAX_FILE_CHARS) {
+      TextFile(name, text.take(MAX_FILE_CHARS), listOf(note, CUT_NOTE).filter { it.isNotEmpty() }.joinToString(" "))
+    } else TextFile(name, text, note)
 
   private fun readOrThrow(c: Context, uri: Uri): TextFile? {
     val name = displayName(c, uri)
     val type = c.contentResolver.getType(uri) ?: ""
     if (type == "application/pdf" || name.endsWith(".pdf", ignoreCase = true)) return readPdf(c, uri, name)
-    val bytes = c.contentResolver.openInputStream(uri)?.use { it.readNBytes(2_000_000) } ?: return null
-    return TextFile(name, String(bytes, Charsets.UTF_8))
+    // At most 4 bytes per character in UTF-8: enough bytes for MAX_FILE_CHARS characters.
+    val (bytes, more) = c.contentResolver.openInputStream(uri)?.use { readUpTo(it, MAX_FILE_CHARS * 4) } ?: return null
+    return capped(name, String(bytes, Charsets.UTF_8), cut = more)
+  }
+
+  /** Up to [max] bytes, and whether the stream had more. (InputStream.readNBytes needs Android 13.) */
+  internal fun readUpTo(input: InputStream, max: Int): Pair<ByteArray, Boolean> {
+    val out = ByteArrayOutputStream()
+    val buf = ByteArray(64 * 1024)
+    while (out.size() < max) {
+      val n = input.read(buf, 0, minOf(buf.size, max - out.size()))
+      if (n < 0) return out.toByteArray() to false
+      out.write(buf, 0, n)
+    }
+    return out.toByteArray() to (input.read() >= 0)
   }
 
   /**
@@ -125,7 +157,7 @@ object Media {
         else -> return TextFile(name, "", "This phone's Android can't read PDF text (it needs Android 15 or a newer system update).")
       }
       val note = if (empty > 0) "$empty page(s) had no text (scanned pages); attach them as pictures to read them." else ""
-      TextFile(name, pages.joinToString("\n\n"), note)
+      capped(name, pages.joinToString("\n\n"), note)
     }
   }
 }

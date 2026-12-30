@@ -50,8 +50,7 @@ class ChatFlowIntegrationTest {
     assertFalse(engine2.calls.contains("clear"))
 
     // The memory file is deleted to save space: the chat is re-read from its messages, in order.
-    db.deleteMemory(id)
-    m2.forgetChat(id)
+    m2.deleteMemory(id)
     engine2.reply = "998"
     m2.send(id, "Minus 1 again?", emptyList(), emptyList(), false)
     assertEquals(

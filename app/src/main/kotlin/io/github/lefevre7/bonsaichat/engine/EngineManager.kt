@@ -19,6 +19,7 @@ import io.github.lefevre7.bonsaichat.util.TextFile
 import java.io.File
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +40,9 @@ sealed class EngineEvent {
 object MemoryPlan {
   val sizes = listOf(8192, 32768, 100_000)
 
+  /** 8K, 32K or 100K. */
+  fun label(nCtx: Int) = if (nCtx >= 100_000) "100K" else "${nCtx / 1024}K"
+
   private fun bytesPerNumber(t: String) = when (t) { "f16" -> 2.0; "q8_0" -> 34.0 / 32; else -> 18.0 / 32 }
 
   fun kvMb(m: ModelInfo, kvK: String, kvV: String, nCtx: Int): Double =
@@ -48,7 +52,19 @@ object MemoryPlan {
   fun estimateMb(m: ModelInfo, faster: Boolean, kvK: String, kvV: String, nCtx: Int, reader: Boolean): Double =
     m.model.bytes / 1e6 * (if (faster) 1.25 else 1.0) + kvMb(m, kvK, kvV, nCtx) + m.fixedMb +
       30 + nCtx / 1000.0 * 0.4 + (if (reader) m.reader.bytes / 1e6 + 150 else 0.0) + 120
+
+  /**
+   * Extra memory to grow a chat's context from [from] to [to] tokens. The engine copies the
+   * chat's memory out (at most the old cache plus the fixed state), frees the old context and
+   * makes the bigger one: the peak above today is the new cache plus the fixed state, plus the
+   * working memory that grows with the context.
+   */
+  fun growMb(m: ModelInfo, kvK: String, kvV: String, from: Int, to: Int): Double =
+    kvMb(m, kvK, kvV, to) + m.fixedMb + (to - from) / 1000.0 * 0.4
 }
+
+/** Ends a turn with a note in the chat (not a "Problem:"), such as a Stop while re-reading. */
+private class StoppedException(message: String) : Exception(message)
 
 /**
  * Runs chat turns on one background thread, one at a time (others wait in line).
@@ -57,6 +73,9 @@ object MemoryPlan {
  * -> append the answering prefix -> write -> restore the snapshot -> append the answer as history
  * -> save the chat's memory. When a turn won't fit, the context grows 8K -> 32K -> 100K if the
  * phone has the memory (answer 12); otherwise the screen offers a new chat with a summary (27A).
+ *
+ * Stop works while the engine reads and writes ([stoppable]); saving the turn can't be stopped,
+ * so the chat's memory always holds the whole answer (owner's answer 3A, 2026-12-29).
  */
 class EngineManager(
   private val app: Context,
@@ -64,6 +83,10 @@ class EngineManager(
   private val models: ModelStore,
   private val settings: SettingsStore,
   private val onBusy: (Boolean, String) -> Unit,
+  /** True while a screen of the app is showing (no "Answer ready" notification then). */
+  private val isAppVisible: () -> Boolean = { true },
+  /** An answer finished while no screen was showing: tell the user (the chat's title). */
+  private val onAnswerReady: (String) -> Unit = {},
   // Tests pass a fake engine, a same-thread executor and fixed memory numbers.
   private val newEngine: () -> Llm = { NativeEngine.open(app.applicationInfo.nativeLibraryDir) },
   private val worker: Executor = Executors.newSingleThreadExecutor { r -> Thread(r, "bonsai-engine") },
@@ -71,11 +94,14 @@ class EngineManager(
   private val appMemoryMb: () -> Long = { MemoryInfo.appPssMb() },
   private val threads: Int = BigCores.count,
 ) {
-  private var engine: Llm? = null
+  // Used on the engine thread only, except engine?.cancel() from stop().
+  @Volatile private var engine: Llm? = null
   private var loadedModel = ""
   private var loadedFaster = false
   private var loadedChat = -1L
-  @Volatile private var queued = 0
+  private var loadedKvK = ""
+  private var loadedKvV = ""
+  private val queued = AtomicInteger(0)
 
   private val _status = MutableStateFlow("")
   val status: StateFlow<String> = _status
@@ -83,18 +109,25 @@ class EngineManager(
   val live: StateFlow<LiveAnswer?> = _live
   private val _busyChat = MutableStateFlow(-1L)
   val busyChat: StateFlow<Long> = _busyChat
+  private val _stoppable = MutableStateFlow(false)
+  /** True while Stop does something: reading and writing, not loading or saving. */
+  val stoppable: StateFlow<Boolean> = _stoppable
   private val _events = MutableSharedFlow<EngineEvent>(extraBufferCapacity = 8)
   val events: SharedFlow<EngineEvent> = _events
   private val _speedNote = MutableStateFlow("")
   /** Which speed mode the loaded model uses, and why (owner's answer 32A). */
   val speedNote: StateFlow<String> = _speedNote
 
+  /** Work is running or waiting (the background service stays while it is). */
+  val busy: Boolean get() = queued.get() > 0
+
+  /** Stops the reading or writing in progress; ignored while a turn is being saved. */
   fun stop() {
     engine?.cancel()
   }
 
   private fun submit(title: String, chatId: Long, block: () -> Unit) {
-    queued++
+    queued.incrementAndGet()
     onBusy(true, title)
     worker.execute {
       _busyChat.value = chatId
@@ -103,39 +136,68 @@ class EngineManager(
       } catch (t: Throwable) {
         loadedChat = -1L  // the engine's memory may hold half a turn: the next turn reloads the saved one
         val msg = t.message ?: t.toString()
-        if (chatId > 0) runCatching { db.addMessage(Message(0, chatId, "note", "Problem: $msg")) }
-        _events.tryEmit(EngineEvent.Problem(chatId, msg))
+        if (t is StoppedException) {
+          if (chatId > 0) runCatching { db.addMessage(Message(0, chatId, "note", msg)) }
+        } else {
+          if (chatId > 0) runCatching { db.addMessage(Message(0, chatId, "note", "Problem: $msg")) }
+          _events.tryEmit(EngineEvent.Problem(chatId, msg))
+        }
       } finally {
+        _stoppable.value = false
         _status.value = ""
         _live.value = null
         _busyChat.value = -1L
-        queued--
-        if (queued == 0) onBusy(false, "")
+        if (queued.decrementAndGet() == 0) onBusy(false, "")
       }
     }
   }
 
+  /** From here on Stop works; a Stop pressed for an earlier turn is forgotten. */
+  private fun stoppablePhase(e: Llm) {
+    e.resetCancel()
+    e.setCancellable(true)
+    _stoppable.value = true
+  }
+
+  /** Saving a turn: a Stop now is ignored, so the saved memory holds the whole answer. */
+  private fun savingPhase(e: Llm) {
+    e.setCancellable(false)
+    _stoppable.value = false
+  }
+
   // ------------------------------------------------------------------ loading
 
-  private fun decideFaster(m: ModelInfo, chat: Chat, s: AppSettings): Boolean {
-    val avail = availableMb() + currentEngineMb()
-    return when (s.speedMode) {
-      SpeedMode.FASTER -> true.also { _speedNote.value = "Faster (your setting)" }
-      SpeedMode.LESS_MEMORY -> false.also { _speedNote.value = "Less memory (your setting)" }
-      SpeedMode.AUTO -> {
-        val need = MemoryPlan.estimateMb(m, true, chat.kvK, chat.kvV, chat.nCtx, false)
-        val fits = need <= avail * 0.9
-        _speedNote.value = if (fits) "Faster (auto: needs about ${need.toLong()} MB, ${avail} MB available)"
-                           else "Less memory (auto: Faster needs about ${need.toLong()} MB, only ${avail} MB available)"
+  private fun decideFaster(m: ModelInfo, chat: Chat, s: AppSettings): Boolean = when (s.speedMode) {
+    SpeedMode.FASTER -> true.also { _speedNote.value = "Faster (your setting)" }
+    SpeedMode.LESS_MEMORY -> false.also { _speedNote.value = "Less memory (your setting)" }
+    SpeedMode.AUTO -> {
+      val avail = availableMb() + freedByUnloadMb()
+      val need = MemoryPlan.estimateMb(m, true, chat.kvK, chat.kvV, chat.nCtx, false)
+      val fits = need <= avail * 0.9
+      if (engine != null && loadedModel == m.id && (!loadedFaster || fits)) {
+        // Keep the mode the model loaded with (owner's answer 5A): no reload between turns. The one
+        // change while it stays loaded: Faster no longer fits (a bigger chat), so Less memory.
+        _speedNote.value = (if (loadedFaster) "Faster" else "Less memory") + " (auto: kept since the model loaded)"
+        loadedFaster
+      } else {
+        _speedNote.value = if (fits) "Faster (auto: needs about ${need.toLong()} MB, $avail MB available)"
+                           else "Less memory (auto: Faster needs about ${need.toLong()} MB, only $avail MB available)"
         fits
       }
     }
   }
 
-  private fun currentEngineMb(): Long {
+  /**
+   * Memory that unloading the current model would give back, in MB. With Less memory the
+   * weights are mapped from the file: Android already counts those pages as available, so they
+   * aren't added again (that double count made Auto reload the model in Faster on the next chat).
+   */
+  private fun freedByUnloadMb(): Long {
     val m = Catalog.byId(loadedModel) ?: return 0
     val e = engine ?: return 0
-    return MemoryPlan.estimateMb(m, loadedFaster, "q4_0", "q4_0", e.nCtx.coerceAtLeast(8192), e.imageTokens > 0).toLong()
+    val all = MemoryPlan.estimateMb(m, loadedFaster, loadedKvK.ifEmpty { "q4_0" }, loadedKvV.ifEmpty { "q4_0" },
+                                    e.nCtx.coerceAtLeast(8192), e.imageTokens > 0)
+    return (if (loadedFaster) all else all - m.model.bytes / 1e6).toLong()
   }
 
   /**
@@ -162,35 +224,43 @@ class EngineManager(
       loadedModel = m.id
       loadedFaster = faster
     }
-    if (loadedChat != chat.id || e.nCtx != chat.nCtx) {
+    if (!s.imageReader && e.imageTokens > 0) e.freeImageReader()  // picture reading turned off (9A)
+    stoppablePhase(e)
+    if (loadedChat != chat.id || e.nCtx != chat.nCtx || loadedKvK != chat.kvK || loadedKvV != chat.kvV) {
       _status.value = "Opening the chat…"
       if (!e.newContext(chat.nCtx, chat.kvK, chat.kvV)) error("couldn't make a ${chat.nCtx / 1024}K context: ${e.error}")
       loadedChat = chat.id
+      loadedKvK = chat.kvK
+      loadedKvV = chat.kvV
       val state = db.stateFile(chat.id)
       val restored = state.exists() && e.loadState(state.path)
       if (restored && chat.nPast > 0) e.nTokens = chat.nPast  // cells in use, recorded after each turn
-      if (!restored && db.messages(chat.id).any { it.role == "user" && it.id != newMessage }) reread(e, chat, s, newMessage)
+      if (!restored) reread(e, chat, s, newMessage)
     }
     return e
   }
 
-  /** Re-reads a chat whose memory file is missing (deleted to save space, or another model setting). */
+  /**
+   * Re-reads a chat whose memory file is missing (deleted to save space, or a failed turn).
+   * Only questions that got an answer are read, as the memory holds them (owner's answer 6A):
+   * a stopped, failed or full turn's question was never kept there.
+   */
   private fun reread(e: Llm, chat: Chat, s: AppSettings, skip: Long) {
-    val msgs = db.messages(chat.id).filter { (it.role == "user" || it.role == "assistant") && it.id != skip }
-    var first = true
-    for ((i, m) in msgs.withIndex()) {
-      _status.value = "Re-reading the chat (${i + 1}/${msgs.size})…"
-      if (m.role == "user") {
+    val turns = answeredTurns(db.messages(chat.id).filter { it.id != skip })
+    if (turns.isEmpty()) return
+    for ((i, m) in turns.withIndex()) {
+      _status.value = "Re-reading the chat (${i + 1}/${turns.size})…"
+      val ok = if (m.role == "user") {
         val images = if (s.imageReader) m.images.mapNotNull { Media.rgb(File(it)) } else emptyList()
-        val turn = ChatFormat.userTurn(chat.system, first, userContent(m.text, m.files, images.size))
-        val ok = if (images.isNotEmpty()) {
+        val turn = ChatFormat.userTurn(chat.system, e.nTokens == 0, userContent(m.text, m.files, images.size))
+        if (images.isNotEmpty()) {
           ensureReader(e, chat, s.imageTokens)
           e.evalWithImages(turn, images)
         } else e.evalText(turn)
-        if (!ok) error("couldn't re-read the chat: ${e.error}")
-        first = false
-      } else {
-        if (!e.evalText(ChatFormat.historyTurn(m.text))) error("couldn't re-read the chat: ${e.error}")
+      } else e.evalText(ChatFormat.historyTurn(historyText(m)))
+      if (!ok) {
+        if (e.error == "stopped") throw StoppedException("Stopped while re-reading the chat.")
+        error("couldn't re-read the chat: ${e.error}")
       }
     }
     e.saveState(db.stateFile(chat.id).path)
@@ -215,18 +285,24 @@ class EngineManager(
   private fun grow(e: Llm, chat: Chat, needTokens: Int): Chat? {
     val m = Catalog.byId(chat.modelId)!!
     val next = MemoryPlan.sizes.firstOrNull { it > chat.nCtx && it >= e.nTokens + needTokens } ?: return null
-    val extra = MemoryPlan.kvMb(m, chat.kvK, chat.kvV, next) - MemoryPlan.kvMb(m, chat.kvK, chat.kvV, chat.nCtx) +
-      (next - chat.nCtx) / 1000.0 * 0.4
+    val extra = MemoryPlan.growMb(m, chat.kvK, chat.kvV, chat.nCtx, next)
     val avail = availableMb()
     if (extra > avail * 0.8) {
-      _events.tryEmit(EngineEvent.Note("Not enough free memory to grow to ${next / 1024}K (needs about ${extra.toLong()} MB more, $avail MB available)."))
+      _events.tryEmit(EngineEvent.Note("Not enough free memory to grow to ${MemoryPlan.label(next)} (needs about ${extra.toLong()} MB more, $avail MB available)."))
       return null
     }
-    _status.value = "Growing the context to ${next / 1024}K…"
+    _status.value = "Growing the context to ${MemoryPlan.label(next)}…"
     if (!e.growContext(next)) error("couldn't grow the context: ${e.error}")
     db.updateChat(chat.id, ContentValues().apply { put("n_ctx", next) })
-    _events.tryEmit(EngineEvent.Note("This chat now holds up to ${if (next >= 100_000) "100K" else "${next / 1024}K"} tokens."))
+    _events.tryEmit(EngineEvent.Note("This chat now holds up to ${MemoryPlan.label(next)} tokens."))
     return chat.copy(nCtx = next)
+  }
+
+  /** The chat can't take more: a note stays in the chat, and an open chat screen offers a summary (7A). */
+  private fun full(chatId: Long, nCtx: Int) {
+    db.addMessage(Message(0, chatId, "note", "This chat is full: it holds ${MemoryPlan.label(nCtx)} tokens and can't grow on " +
+      "this phone right now. Use ⋮ › Continue in a new chat with a summary."))
+    _events.tryEmit(EngineEvent.ContextFull(chatId, nCtx))
   }
 
   // --------------------------------------------------------------------- turns
@@ -237,9 +313,9 @@ class EngineManager(
   private fun turn(chatId: Long, text: String, imageFiles: List<File>, files: List<TextFile>, fineDetail: Boolean) {
     var chat = db.chat(chatId) ?: return
     val s = settings.state.value
-    val first = db.messages(chatId).none { it.role == "user" }
+    val firstMessage = !db.hasUserMessages(chatId)
     val messageId = db.addMessage(Message(0, chatId, "user", text, images = imageFiles.map { it.path }, files = files))
-    if (first && chat.title.isBlank()) {
+    if (firstMessage && chat.title.isBlank()) {
       db.updateChat(chatId, ContentValues().apply { put("title", text.ifBlank { files.firstOrNull()?.name ?: "Picture" }.take(60)) })
     }
     val e = ensureChat(chat, s, messageId)
@@ -247,15 +323,20 @@ class EngineManager(
     val images = if (useImages) imageFiles.mapNotNull { Media.rgb(it) } else emptyList()
     val imageTokens = if (fineDetail) 1024 else s.imageTokens
     val content = userContent(text, files, images.size)
-    val userTurn = ChatFormat.userTurn(chat.system, first, content)
+    val userTurn = ChatFormat.userTurn(chat.system, e.nTokens == 0, content)  // the system prompt opens the memory
     val think = chat.think
     val maxTokens = if (think) s.maxThinkingTokens else s.maxAnswerTokens
 
     // Room for the question and the start of the answer; the answer can grow the context later.
     val need = e.countTokens(userTurn) + images.size * imageTokens + 300
+    if (need > MemoryPlan.sizes.last()) {
+      db.addMessage(Message(0, chatId, "note", "This message is too long for any chat: about $need tokens, and a chat holds at most " +
+        "100K. Shorten it or attach a smaller file."))
+      return
+    }
     if (e.nTokens + need > e.nCtx) {
       chat = grow(e, chat, need) ?: run {
-        _events.tryEmit(EngineEvent.ContextFull(chatId, chat.nCtx))
+        full(chatId, chat.nCtx)
         return
       }
     }
@@ -265,6 +346,7 @@ class EngineManager(
     val okRead = if (useImages) e.evalWithImages(userTurn, images) else e.evalText(userTurn)
     val read = e.stats()
     if (!okRead) {
+      val why = e.error
       // The memory may hold part of the turn: go back to the last saved state.
       val state = db.stateFile(chatId)
       if (state.exists() && e.loadState(state.path)) e.nTokens = db.chat(chatId)?.nPast ?: e.nTokens
@@ -272,13 +354,14 @@ class EngineManager(
         e.clear()
         loadedChat = -1L  // the next turn re-reads the chat from its messages
       }
-      db.addMessage(Message(0, chatId, "note", if (read.cancelled || e.error == "stopped") "Stopped while reading." else "Couldn't read that: ${e.error}"))
+      db.addMessage(Message(0, chatId, "note", if (why == "stopped") "Stopped while reading." else "Couldn't read that: $why"))
       return
     }
     val snap = db.snapFile(chatId)
     val tokensAtSnap = e.nTokens
-    e.saveState(snap.path)
-    e.evalText(ChatFormat.answerPrefix(think))
+    if (!e.saveState(snap.path)) error("couldn't save the chat's memory before answering: ${e.error}")
+    val prefixOk = e.evalText(ChatFormat.answerPrefix(think))
+    if (!prefixOk && e.error != "stopped") error("couldn't start the answer: ${e.error}")
 
     // Write, growing the context mid-answer if it fills up.
     val raw = StringBuilder()
@@ -286,12 +369,14 @@ class EngineManager(
     var written = 0
     var genMs = 0.0
     var firstMs = -1.0
-    var stopped = false
+    var stopped = !prefixOk  // Stop pressed just as the answer began
+    var writeError = ""
+    var filled = false  // the answer filled a chat that couldn't grow
     val t0 = System.nanoTime()
     var lastShown = 0L
-    var pieces = 0
     while (written < maxTokens && !stopped) {
       _status.value = "Writing…"
+      var pieces = 0  // this call's pieces; written holds the earlier calls' tokens
       val ok = e.generate(sampler, maxTokens - written, Random.nextInt()) { piece ->
         raw.append(piece)
         pieces++
@@ -312,20 +397,32 @@ class EngineManager(
       if (ok || stopped) break
       if (e.nTokens + 1 >= e.nCtx) {
         chat = grow(e, chat, 1024) ?: run {
-          _events.tryEmit(EngineEvent.ContextFull(chatId, chat.nCtx))
+          filled = true
           break
         }
-      } else break
+      } else {
+        writeError = e.error
+        break
+      }
     }
     val (thinking, answer) = ChatFormat.split(raw.toString(), think)
+    if (db.chat(chatId) == null) {  // deleted while it was writing: nothing to save
+      db.deleteChat(chatId)
+      loadedChat = -1L
+      return
+    }
 
     // History form: restore the snapshot, append the plain answer, save the chat's memory.
+    savingPhase(e)
     _status.value = "Saving the chat…"
-    e.loadState(snap.path)
-    e.nTokens = tokensAtSnap
-    e.evalText(ChatFormat.historyTurn(answer))
-    e.saveState(db.stateFile(chatId).path)
+    val saved = e.loadState(snap.path) && run { e.nTokens = tokensAtSnap; true } &&
+      e.evalText(ChatFormat.historyTurn(answer)) && e.saveState(db.stateFile(chatId).path)
+    val saveError = if (saved) "" else e.error
     snap.delete()
+    if (!saved) {
+      db.stateFile(chatId).delete()  // the next turn re-reads the chat instead of using a broken memory
+      loadedChat = -1L
+    }
 
     val stats = JSONObject()
       .put("read_tokens", read.promptTokens).put("read_tok_s", read.readTokS)
@@ -337,36 +434,64 @@ class EngineManager(
       .put("images", images.size).put("image_tokens", if (useImages) imageTokens else 0)
       .put("app_memory_mb", appMemoryMb())
       .put("stopped", stopped).put("hit_limit", written >= maxTokens)
-    db.addMessage(Message(0, chatId, "assistant", answer.ifBlank { if (stopped) "(stopped)" else "" }, thinking, stats = stats))
-    db.updateChat(chatId, ContentValues().apply { put("n_past", e.nTokens) })  // cells in use
-    if ((app as? io.github.lefevre7.bonsaichat.BonsaiApp)?.visible == false) {
-      io.github.lefevre7.bonsaichat.ChatService.answerReady(app, db.chat(chatId)?.title ?: "")
-    }
+    db.addMessage(Message(0, chatId, "assistant", answer.ifBlank { if (stopped) STOPPED else "" }, thinking, stats = stats))
+    db.updateChat(chatId, ContentValues().apply { put("n_past", if (saved) e.nTokens else 0) })  // cells in use
+    if (filled) full(chatId, chat.nCtx)
+    if (writeError.isNotEmpty()) db.addMessage(Message(0, chatId, "note", "The answer stopped early: $writeError"))
+    if (!saved) db.addMessage(Message(0, chatId, "note", "Couldn't save the chat's memory ($saveError); it will be re-read next time."))
+    if (!isAppVisible()) onAnswerReady(db.chat(chatId)?.title ?: "")
   }
 
-  /** A new chat that starts with the model's summary of this one (owner's answer 27A). */
+  /**
+   * A new chat that starts with the model's summary of this one (owner's answer 27A). It reads
+   * the end of the chat that fits in about [SUMMARY_TOKENS] tokens; a message too long to fit
+   * keeps its end. Stop, or a summary that comes out empty, makes no new chat.
+   */
   fun summarizeToNewChat(chatId: Long, onCreated: (Long) -> Unit) = submit("Summarizing the chat", chatId) {
     val chat = db.chat(chatId) ?: return@submit
     val s = settings.state.value
-    val msgs = db.messages(chatId).filter { it.role != "note" }
-    // The last part of the chat that fits in about 6,000 tokens (~4 characters per token).
-    val sb = StringBuilder()
-    for (m in msgs.asReversed()) {
-      val line = (if (m.role == "user") "User: " else "Assistant: ") + m.text + "\n\n"
-      if (sb.length + line.length > 24_000) break
-      sb.insert(0, line)
+    val msgs = db.messages(chatId).filter { (it.role == "user" || it.role == "assistant") && it.text.isNotBlank() }
+    if (msgs.isEmpty()) {
+      _events.tryEmit(EngineEvent.Problem(chatId, "There's nothing to summarize yet."))
+      return@submit
     }
-    val tmp = chat.copy(id = -2L, nCtx = 8192, system = ChatFormat.DEFAULT_SYSTEM)
-    val e = ensureChat(tmp.copy(id = -2L), s)
+    val e = ensureChat(chat.copy(id = -2L, nCtx = 8192, system = ChatFormat.DEFAULT_SYSTEM), s)
     e.clear()
+    loadedChat = -1L
+    val parts = ArrayDeque<String>()
+    var used = 0
+    for (m in msgs.asReversed()) {
+      val who = if (m.role == "user") "User: " else "Assistant: "
+      var line = who + ChatFormat.clean(m.text) + "\n\n"
+      var n = e.countTokens(line)
+      if (used + n > SUMMARY_TOKENS) {
+        val room = SUMMARY_TOKENS - used
+        if (room < 100) break
+        var keep = (line.length.toLong() * room / n).toInt()  // characters, about the room left
+        while (keep > 0) {
+          line = who + "…" + ChatFormat.clean(m.text).takeLast(keep) + "\n\n"
+          n = e.countTokens(line)
+          if (used + n <= SUMMARY_TOKENS) break
+          keep = keep * 4 / 5
+        }
+        if (keep > 0) parts.addFirst(line)
+        break
+      }
+      parts.addFirst(line)
+      used += n
+    }
     _status.value = "Summarizing the chat…"
-    val prompt = "Here is the end of a conversation between a user and an assistant:\n\n" + ChatFormat.clean(sb.toString()) +
+    val prompt = "Here is the end of a conversation between a user and an assistant:\n\n" + parts.joinToString("") +
       "\nSummarize this conversation in under 250 words. Keep names, numbers, decisions and open questions."
-    e.evalText(ChatFormat.userTurn(ChatFormat.DEFAULT_SYSTEM, true, prompt) + ChatFormat.answerPrefix(false))
+    if (!e.evalText(ChatFormat.userTurn(ChatFormat.DEFAULT_SYSTEM, true, prompt) + ChatFormat.answerPrefix(false))) {
+      if (e.error == "stopped") throw StoppedException("Summary stopped; no new chat was made.")
+      error("couldn't read the chat for a summary: ${e.error}")
+    }
     val out = StringBuilder()
     e.generate(s.plain, 600, Random.nextInt()) { out.append(it); true }
-    loadedChat = -1L
+    if (e.stats().cancelled) throw StoppedException("Summary stopped; no new chat was made.")
     val summary = ChatFormat.split(out.toString(), false).second
+    if (summary.isBlank()) error("the summary came out empty: ${e.error}")
     val system = (chat.system.ifBlank { ChatFormat.DEFAULT_SYSTEM }) +
       "\n\nSummary of the user's earlier conversation with you:\n" + summary
     val newId = db.newChat(chat.modelId, KvChoice.of(chat.kvK, chat.kvV), system)
@@ -375,7 +500,36 @@ class EngineManager(
     onCreated(newId)
   }
 
-  /** Frees the model (when the app has been in the background a while, or a model is deleted). */
+  /**
+   * Deletes a chat (owner's answer 8A). A chat that is being written is stopped first and
+   * deleted once its turn ends; any other chat is deleted at once.
+   */
+  fun deleteChat(chatId: Long) {
+    if (_busyChat.value == chatId) {
+      stop()
+      worker.execute {
+        if (loadedChat == chatId) loadedChat = -1L
+        db.deleteChat(chatId)
+      }
+    } else {
+      db.deleteChat(chatId)
+      worker.execute { if (loadedChat == chatId) loadedChat = -1L }
+    }
+  }
+
+  /** Deletes a chat's memory file, after any turn in progress (which would write it again). */
+  fun deleteMemory(chatId: Long) = worker.execute {
+    if (loadedChat == chatId) loadedChat = -1L
+    db.deleteMemory(chatId)
+  }
+
+  /** Settings changed: picture reading turned off frees the image reader (owner's answer 9A). */
+  fun settingsChanged() = worker.execute {
+    val e = engine
+    if (e != null && !settings.state.value.imageReader && e.imageTokens > 0) e.freeImageReader()
+  }
+
+  /** Frees the model (a model's files are being deleted). */
   fun release() = worker.execute {
     engine?.close()
     engine = null
@@ -383,5 +537,33 @@ class EngineManager(
     loadedChat = -1L
   }
 
-  fun forgetChat(chatId: Long) = worker.execute { if (loadedChat == chatId) loadedChat = -1L }
+  companion object {
+    /** The answer text kept for a Stop before the first word; its history form is empty. */
+    const val STOPPED = "(stopped)"
+
+    /** How much of a chat a summary reads, in tokens: room for the prompt and a 600-token summary in 8K. */
+    const val SUMMARY_TOKENS = 6000
+
+    /** What a past answer looks like in the model's memory. */
+    fun historyText(m: Message): String =
+      if (m.text == STOPPED && m.stats?.optBoolean("stopped") == true) "" else m.text
+
+    /**
+     * The chat's questions that got an answer, each followed by it: what the model's memory
+     * holds. Notes, and questions whose turn stopped, failed or didn't fit, are left out.
+     */
+    fun answeredTurns(messages: List<Message>): List<Message> {
+      val talk = messages.filter { it.role == "user" || it.role == "assistant" }
+      val out = mutableListOf<Message>()
+      var i = 0
+      while (i < talk.size) {
+        if (talk[i].role == "user" && i + 1 < talk.size && talk[i + 1].role == "assistant") {
+          out += talk[i]
+          out += talk[i + 1]
+          i += 2
+        } else i++
+      }
+      return out
+    }
+  }
 }

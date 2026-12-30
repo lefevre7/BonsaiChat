@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Lint issues the owner decided to accept (2026-12-29). Everything else lint finds fails the build. -->
+<lint>
+    <!-- Answer 30: Android 12+ phones with arm64 only; no x86 builds for ChromeOS. -->
+    <issue id="ChromeOsAbiSupport" severity="ignore" />
+    <!-- Answer 15A: Android 37 (compileSdk/targetSdk) needs an SDK download; not now. -->
+    <issue id="OldTargetApi" severity="ignore" />
+    <!-- The build is offline (AGENTS.md): newer library and SDK versions aren't in this Mac's cache. -->
+    <issue id="GradleDependency" severity="ignore" />
+    <issue id="AndroidGradlePluginVersion" severity="ignore" />
+    <issue id="NewerVersionAvailable" severity="ignore" />
+    <!-- minSdk 31: the framework's ExifInterface has the old security fixes; the AndroidX copy would be a new download. -->
+    <issue id="ExifInterface" severity="ignore" />
+</lint>

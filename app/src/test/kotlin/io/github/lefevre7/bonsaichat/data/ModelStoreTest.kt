@@ -219,4 +219,42 @@ class ModelStoreTest {
     TestData.fakeDownload(app.models, TestData.twoB)
     assertEquals(listOf("2b"), app.models.downloaded().map { it.id })
   }
+
+  @Test
+  fun `a whole part from an earlier try is checked and kept without asking the server`() {
+    // 0.2.0 and before asked for the bytes after the end, and servers answer that with HTTP 416, forever.
+    runTest {
+      val store = store()
+      File(store.dir, "tiny-model.gguf.part").writeBytes(modelBytes)
+      store.fetch()
+      testScheduler.advanceUntilIdle()
+      assertEquals(0, server.requestCount)
+      assertTrue(store.has(model))
+      assertTrue(store.downloads.value.getValue(model.name).finished)
+    }
+  }
+
+  @Test
+  fun `a whole part that doesn't match is deleted`() = runTest {
+    val store = store()
+    File(store.dir, "tiny-model.gguf.part").writeBytes(ByteArray(modelBytes.size))
+    store.fetch()
+    testScheduler.advanceUntilIdle()
+    assertEquals(0, server.requestCount)
+    assertFalse(File(store.dir, "tiny-model.gguf.part").exists())
+    assertTrue(store.downloads.value.getValue(model.name).error.contains("checksum"))
+  }
+
+  @Test
+  fun `cancelAll stops every download (the notification's Stop)`() {
+    val store = ModelStore(app, Dispatchers.IO, known = listOf(model, reader))
+    server.enqueue(MockResponse().setBody(body(modelBytes)).throttleBody(16 * 1024, 100, TimeUnit.MILLISECONDS))
+    server.enqueue(MockResponse().setBody(body(readerBytes)).throttleBody(1024, 100, TimeUnit.MILLISECONDS))
+    store.download(info, true, server.url("/files/").toString(), onStart = {}, onIdle = {})
+    waitFor { File(store.dir, "tiny-model.gguf.part").length() > 0 }
+    store.cancelAll()
+    waitFor { !store.busy }
+    assertFalse(store.has(model) || store.has(reader))
+    assertEquals("stopped", store.downloads.value.getValue(model.name).error)
+  }
 }

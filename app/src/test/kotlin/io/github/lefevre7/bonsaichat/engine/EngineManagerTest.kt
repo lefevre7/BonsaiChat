@@ -266,14 +266,17 @@ class EngineManagerTest {
     val m = TestData.engineManager(fake, availableMb = 50)
     val events = events(m)
     m.ask(id, "x".repeat(32_000))
-    // 32K needs (3,456 × 24,576) / 10^6 = 84.9 MB more cache and 9.8 MB more working memory: 94 MB; 80% of 50 is 40.
+    // Growing makes the 32K cache, (3,456 × 32,768) / 10^6 = 113.2 MB, while a copy of the chat's memory
+    // (at most the 8K cache plus the 20 MB fixed state) stands in for the freed 8K cache: 113.2 + 20,
+    // plus 9.8 MB more working memory = 143 MB. 80% of 50 is 40.
     assertEquals(
-      listOf(EngineEvent.Note("Not enough free memory to grow to 32K (needs about 94 MB more, 50 MB available)."),
+      listOf(EngineEvent.Note("Not enough free memory to grow to 32K (needs about 143 MB more, 50 MB available)."),
              EngineEvent.ContextFull(id, 8192)),
       events,
     )
     assertFalse(fake.calls.contains("generate"))
-    assertEquals(listOf("user"), db.messages(id).map { it.role })
+    assertEquals(listOf("user", "note"), db.messages(id).map { it.role })  // the note stays in the chat (7A)
+    assertTrue(db.messages(id).last().text.startsWith("This chat is full: it holds 8K tokens"))
   }
 
   @Test
@@ -298,8 +301,10 @@ class EngineManagerTest {
     val events = events(m)
     m.ask(id, "x".repeat(31_200), (1..500).joinToString(" ") { "w$it" })
     assertTrue(events.last() is EngineEvent.ContextFull)
-    val answer = db.messages(id).last()
-    assertEquals("assistant", answer.role)
+    val msgs = db.messages(id)
+    assertEquals(listOf("user", "assistant"), msgs.take(2).map { it.role })  // the answer, then why it stopped
+    assertTrue(msgs.any { it.role == "note" && it.text.startsWith("This chat is full: it holds 8K tokens") })
+    val answer = msgs[1]
     assertTrue(answer.text.startsWith("w1 w2 w3"))
     assertFalse(answer.text.endsWith("w500"))
   }
@@ -362,7 +367,7 @@ class EngineManagerTest {
   }
 
   @Test
-  fun `after a failed first read the next turn re-reads the chat, system prompt included`() = runTest {
+  fun `after a failed first read the next turn starts the memory again, system prompt included`() = runTest {
     downloaded()
     val id = newChat()
     val m = TestData.engineManager(fake)
@@ -371,11 +376,8 @@ class EngineManagerTest {
     fake.readOk = true
     m.ask(id, "Add 100.", "1000")
     assertEquals(2, fake.calls.count { it.startsWith("context") })
-    assertEquals(
-      ChatFormat.userTurn(sys, true, "What is 36 x 25?") + ChatFormat.userTurn(sys, false, "Add 100.") +
-        ChatFormat.historyTurn("1000"),
-      fake.memory.toString(),
-    )
+    // The failed question got no answer, so it isn't re-read (owner's answer 6A).
+    assertEquals(ChatFormat.userTurn(sys, true, "Add 100.") + ChatFormat.historyTurn("1000"), fake.memory.toString())
   }
 
   @Test
@@ -456,12 +458,12 @@ class EngineManagerTest {
   }
 
   @Test
-  fun `release frees the model and forgetChat reloads the chat`() = runTest {
+  fun `release frees the model, and a deleted memory file makes the chat load again`() = runTest {
     downloaded()
     val id = newChat()
     val m = TestData.engineManager(fake)
     m.ask(id, "Hi")
-    m.forgetChat(id)
+    m.deleteMemory(id)
     m.ask(id, "Again")
     assertEquals(1, fake.calls.count { it == "load" })
     assertEquals(2, fake.calls.count { it.startsWith("context") })
@@ -520,5 +522,307 @@ class EngineManagerTest {
     app.visible = false
     TestData.engineManager(fake).ask(id, "Again")
     assertEquals("Hi", nm.getNotification(2).extras.getString(Notification.EXTRA_TEXT))
+  }
+
+  // ------------------------------------------------------------------------------ 0.3.0: stopping and saving
+
+  private val isHistory = { text: String -> text.startsWith("<|im_start|>assistant\n") && text.endsWith("<|im_end|>\n") }
+
+  @Test
+  fun `Stop while the turn is saved is ignored, so the memory keeps the whole answer`() = runTest {
+    // 0.2.0 and before: Stop at "Saving the chat…" left the memory without the answer (seen on the emulator).
+    downloaded()
+    val id = newChat()
+    val m = TestData.engineManager(fake)
+    var stoppableWhileSaving: Boolean? = null
+    fake.onRead = { text -> if (isHistory(text)) { stoppableWhileSaving = m.stoppable.value; m.stop() } }
+    m.ask(id, "Write a story.", "Once upon a time there was a bonsai.")
+    assertEquals(false, stoppableWhileSaving)
+    assertEquals(ChatFormat.userTurn(sys, true, "Write a story.") + ChatFormat.historyTurn("Once upon a time there was a bonsai."),
+                 fake.memory.toString())
+    assertTrue(db.stateFile(id).readText().endsWith(ChatFormat.historyTurn("Once upon a time there was a bonsai.")))
+    assertEquals(fake.nTokens, db.chat(id)!!.nPast)
+    assertFalse(db.messages(id).last().stats!!.getBoolean("stopped"))
+  }
+
+  @Test
+  fun `Stop pressed between reading and writing stops the writing`() = runTest {
+    // 0.2.0 and before: generate() forgot a Stop pressed before it started.
+    downloaded()
+    val id = newChat()
+    val m = TestData.engineManager(fake)
+    fake.onRead = { text -> if (text == ChatFormat.answerPrefix(false)) m.stop() }
+    m.ask(id, "Hi", "Hello there.")
+    assertFalse(fake.calls.contains("generate"))
+    val answer = db.messages(id).last()
+    assertEquals(EngineManager.STOPPED, answer.text)
+    assertTrue(answer.stats!!.getBoolean("stopped"))
+    assertEquals(ChatFormat.userTurn(sys, true, "Hi") + ChatFormat.historyTurn(""), fake.memory.toString())
+  }
+
+  @Test
+  fun `a Stop pressed after a turn doesn't stop the next one`() = runTest {
+    downloaded()
+    val id = newChat()
+    val m = TestData.engineManager(fake)
+    m.ask(id, "Hi", "Hello.")
+    m.stop()
+    m.ask(id, "Again", "Hello again.")
+    assertEquals("Hello again.", db.messages(id).last().text)
+  }
+
+  @Test
+  fun `Stop works while reading and writing, and the busy flag follows the work`() = runTest {
+    downloaded()
+    val id = newChat()
+    val m = TestData.engineManager(fake)
+    val seen = mutableListOf<Pair<Boolean, Boolean>>()
+    fake.onRead = { seen += m.stoppable.value to m.busy }
+    m.ask(id, "Hi")
+    assertEquals(listOf(true to true, true to true, false to true), seen)  // question, answer prefix, saving
+    assertFalse(m.stoppable.value)
+    assertFalse(m.busy)
+  }
+
+  @Test
+  fun `Stop while re-reading a chat is noted, not a problem`() = runTest {
+    downloaded()
+    val id = TestData.chat(db, "Old", system = sys, messages = arrayOf("user" to "Hi", "assistant" to "Hello!"))
+    val m = TestData.engineManager(fake)
+    val events = events(m)
+    fake.onRead = { text -> if (text.contains("Hi")) m.stop() }
+    m.ask(id, "How are you?")
+    assertEquals("Stopped while re-reading the chat.", db.messages(id).last().text)
+    assertTrue(events.isEmpty())
+  }
+
+  @Test
+  fun `a memory that can't be saved is dropped and the chat is re-read next time`() = runTest {
+    downloaded()
+    val id = newChat()
+    val m = TestData.engineManager(fake)
+    fake.failSaving = "$id.state"
+    m.ask(id, "What is 36 x 25?", "900")
+    assertFalse(db.stateFile(id).exists())
+    assertEquals(0, db.chat(id)!!.nPast)
+    assertEquals("Couldn't save the chat's memory (could not save the chat memory); it will be re-read next time.",
+                 db.messages(id).last().text)
+    fake.failSaving = ""
+    m.ask(id, "Add 100.", "1000")
+    assertEquals(2, fake.calls.count { it.startsWith("context") })
+    assertEquals(ChatFormat.userTurn(sys, true, "What is 36 x 25?") + ChatFormat.historyTurn("900") +
+                   ChatFormat.userTurn(sys, false, "Add 100.") + ChatFormat.historyTurn("1000"), fake.memory.toString())
+  }
+
+  @Test
+  fun `an answer cut short by an engine error says so`() = runTest {
+    downloaded()
+    val id = newChat()
+    fake.failWritingAfter = 2
+    TestData.engineManager(fake).ask(id, "Count", "one two three four")
+    val msgs = db.messages(id)
+    assertEquals("one two", msgs[msgs.size - 2].text)
+    assertEquals("The answer stopped early: decode failed (-3)", msgs.last().text)
+  }
+
+  @Test
+  fun `a message too long for any chat is said, and nothing is read`() = runTest {
+    downloaded()
+    val id = newChat()
+    val text = "x".repeat(400_000)  // about 100,000 tokens: with room to answer, more than 100K
+    TestData.engineManager(fake).ask(id, text)
+    val need = fake.countTokens(ChatFormat.userTurn(sys, true, text)) + 300
+    assertEquals("This message is too long for any chat: about $need tokens, and a chat holds at most 100K. " +
+                   "Shorten it or attach a smaller file.", db.messages(id).last().text)
+    assertFalse(fake.calls.any { it.startsWith("grow") || it == "generate" })
+  }
+
+  @Test
+  fun `the screen's token count doesn't count twice after a grow mid-answer`() = runTest {
+    downloaded()
+    val id = newChat()
+    val m = TestData.engineManager(fake)
+    val lives = mutableListOf<LiveAnswer?>()
+    backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { m.live.toList(lives) }
+    m.ask(id, "x".repeat(31_200), (1..500).joinToString(" ") { "w$it" })
+    assertTrue(fake.calls.contains("grow 32768"))
+    assertTrue(lives.filterNotNull().all { it.tokens <= 500 })
+  }
+
+  // ------------------------------------------------------------------------------ 0.3.0: Auto keeps the loaded mode (5A)
+
+  @Test
+  fun `Auto keeps the mode the model loaded with`() = runTest {
+    downloaded()
+    var avail = 700L  // Faster needs about 848 MB at 8K: Less memory
+    val m = TestData.engineManager(fake, memory = { avail })
+    m.ask(newChat(), "Hi")
+    assertFalse(fake.loadedRepack)
+    avail = 3000L  // plenty now, but no reload between chats
+    m.ask(newChat(), "Hi again")
+    assertEquals(1, fake.calls.count { it == "load" })
+    assertEquals("Less memory (auto: kept since the model loaded)", m.speedNote.value)
+  }
+
+  @Test
+  fun `Auto moves to Less memory when Faster no longer fits`() = runTest {
+    downloaded()
+    var avail = 3000L
+    val m = TestData.engineManager(fake, memory = { avail })
+    m.ask(newChat(), "Hi")
+    assertTrue(fake.loadedRepack)
+    // A Faster load gives back everything it holds; even so, 100 MB more isn't enough for Faster.
+    avail = 100L - MemoryPlan.estimateMb(TestData.twoB, true, "q4_0", "q4_0", 8192, false).toLong()
+    m.ask(newChat(), "Hi again")
+    assertEquals(2, fake.calls.count { it == "load" })
+    assertFalse(fake.loadedRepack)
+  }
+
+  @Test
+  fun `a Less memory model's mapped weights aren't counted twice`() = runTest {
+    downloaded()
+    TestData.fakeDownload(app.models, TestData.fourB)
+    var avail = 700L
+    val m = TestData.engineManager(fake, memory = { avail })
+    m.ask(newChat(), "Hi")  // the 2B, Less memory
+    avail = 1000L
+    m.ask(db.newChat("4b", KvChoice.Q4, sys), "Hi")
+    // Unloading the 2B frees its cache and working memory, not its weights (Android counts mapped pages as available).
+    val freed = (MemoryPlan.estimateMb(TestData.twoB, false, "q4_0", "q4_0", 8192, false) - TestData.twoB.model.bytes / 1e6).toLong()
+    val need = MemoryPlan.estimateMb(TestData.fourB, true, "q4_0", "q4_0", 8192, false).toLong()
+    assertEquals("Less memory (auto: Faster needs about $need MB, only ${1000 + freed} MB available)", m.speedNote.value)
+  }
+
+  // ------------------------------------------------------------------------------ 0.3.0: re-reading (6A) and the image reader (9A)
+
+  @Test
+  fun `a re-read leaves out questions that got no answer`() = runTest {
+    downloaded()
+    val id = TestData.chat(db, "Old", system = sys, messages = arrayOf(
+      "user" to "Hi", "assistant" to "Hello!", "user" to "A question that was stopped", "note" to "Stopped while reading."))
+    TestData.engineManager(fake).ask(id, "How are you?", "Fine.")
+    assertEquals(ChatFormat.userTurn(sys, true, "Hi") + ChatFormat.historyTurn("Hello!") +
+                   ChatFormat.userTurn(sys, false, "How are you?") + ChatFormat.historyTurn("Fine."), fake.memory.toString())
+  }
+
+  @Test
+  fun `a re-read gives a stopped answer the empty form the memory had`() = runTest {
+    downloaded()
+    val id = TestData.chat(db, "Old", system = sys)
+    db.addMessage(io.github.lefevre7.bonsaichat.data.Message(0, id, "user", "Count"))
+    db.addMessage(io.github.lefevre7.bonsaichat.data.Message(0, id, "assistant", EngineManager.STOPPED,
+                                                              stats = org.json.JSONObject().put("stopped", true)))
+    TestData.engineManager(fake).ask(id, "Again", "1 2 3")
+    assertTrue(fake.memory.startsWith(ChatFormat.userTurn(sys, true, "Count") + ChatFormat.historyTurn("")))
+  }
+
+  @Test
+  fun `turning picture reading off frees the image reader`() = runTest {
+    downloaded()
+    val id = newChat()
+    val m = TestData.engineManager(fake)
+    m.ask(id, "What is this?", pictures = listOf(TestData.picture(app.cacheDir, 64, 48)))
+    assertEquals(512, fake.imageTokens)
+    app.settings.update { it.copy(imageReader = false) }
+    m.settingsChanged()
+    assertEquals(0, fake.imageTokens)
+  }
+
+  @Test
+  fun `a turn with picture reading off frees a reader still loaded`() = runTest {
+    downloaded()
+    val id = newChat()
+    val m = TestData.engineManager(fake)
+    m.ask(id, "What is this?", pictures = listOf(TestData.picture(app.cacheDir, 64, 48)))
+    app.settings.update { it.copy(imageReader = false) }
+    m.ask(id, "And now?")
+    assertEquals(0, fake.imageTokens)
+  }
+
+  // ------------------------------------------------------------------------------ 0.3.0: deleting (8A) and summaries
+
+  @Test
+  fun `deleting the chat being written stops it and leaves nothing behind`() = runTest {
+    downloaded()
+    val id = newChat()
+    val m = TestData.engineManager(fake)
+    fake.onRead = { text -> if (text == ChatFormat.answerPrefix(false)) m.deleteChat(id) }
+    m.ask(id, "Hi")
+    assertTrue(fake.calls.contains("cancel"))
+    assertNull(db.chat(id))
+    assertTrue(db.messages(id).isEmpty())
+    assertFalse(db.stateFile(id).exists() || db.snapFile(id).exists())
+  }
+
+  @Test
+  fun `deleting a chat that isn't being written deletes it at once`() = runTest {
+    downloaded()
+    val id = newChat()
+    val m = TestData.engineManager(fake)
+    m.ask(id, "Hi")
+    m.deleteChat(id)
+    assertNull(db.chat(id))
+    assertFalse(db.stateFile(id).exists())
+  }
+
+  @Test
+  fun `deleting a chat's memory makes the next turn re-read it`() = runTest {
+    downloaded()
+    val id = newChat()
+    val m = TestData.engineManager(fake)
+    m.ask(id, "Hi", "Hello.")
+    m.deleteMemory(id)
+    assertFalse(db.stateFile(id).exists())
+    m.ask(id, "Again", "Hello again.")
+    assertEquals(2, fake.calls.count { it.startsWith("context") })
+  }
+
+  @Test
+  fun `a chat with nothing to summarize makes no new chat`() = runTest {
+    downloaded()
+    val id = newChat()
+    val m = TestData.engineManager(fake)
+    val events = events(m)
+    m.summarizeToNewChat(id) { throw AssertionError("no chat should be made") }
+    assertEquals(listOf<EngineEvent>(EngineEvent.Problem(id, "There's nothing to summarize yet.")), events)
+    assertEquals(1, db.chats().size)
+  }
+
+  @Test
+  fun `a last message too long for the summary keeps its end`() = runTest {
+    // 0.2.0 and before: a last message over 24,000 characters left the summary nothing to read.
+    downloaded()
+    val long = "start " + "x".repeat(100_000) + " THE END"
+    val id = TestData.chat(db, "Long", system = sys, messages = arrayOf("user" to "Tell me everything", "assistant" to long))
+    fake.reply = "A long answer about x."
+    var created = -1L
+    TestData.engineManager(fake).summarizeToNewChat(id) { created = it }
+    assertTrue(created > 0)
+    assertTrue(fake.memory.contains("Assistant: …"))
+    assertTrue(fake.memory.contains("THE END"))
+    assertFalse(fake.memory.contains("start x"))
+    assertTrue(fake.countTokens(fake.memory.toString()) < 8192)
+  }
+
+  @Test
+  fun `Stop during a summary makes no new chat`() = runTest {
+    downloaded()
+    val id = TestData.chat(db, "Trip", system = sys, messages = arrayOf("user" to "Plan a trip", "assistant" to "Day 1"))
+    fake.stopAfter = 0
+    TestData.engineManager(fake).summarizeToNewChat(id) { throw AssertionError("no chat should be made") }
+    assertEquals(1, db.chats().size)
+    assertEquals("Summary stopped; no new chat was made.", db.messages(id).last().text)
+  }
+
+  @Test
+  fun `history text and answered turns`() {
+    val q = io.github.lefevre7.bonsaichat.data.Message(1, 1, "user", "Q")
+    val a = io.github.lefevre7.bonsaichat.data.Message(2, 1, "assistant", "A")
+    val lost = io.github.lefevre7.bonsaichat.data.Message(3, 1, "user", "lost")
+    val note = io.github.lefevre7.bonsaichat.data.Message(4, 1, "note", "n")
+    assertEquals(listOf(q, a), EngineManager.answeredTurns(listOf(q, a, lost, note)))
+    assertEquals(listOf(q, a), EngineManager.answeredTurns(listOf(lost, q, note, a)))  // a note between them doesn't matter
+    assertEquals(EngineManager.STOPPED, EngineManager.historyText(a.copy(text = EngineManager.STOPPED)))  // a real "(stopped)" answer
+    assertEquals("", EngineManager.historyText(a.copy(text = EngineManager.STOPPED, stats = org.json.JSONObject().put("stopped", true))))
   }
 }

@@ -149,3 +149,32 @@ All 23 steps finished (`bench/results/phone/result-20261229-105213.json`). Setup
 - **N-gram drafting:** in the copy prompt, 102 of 128 drafted tokens were accepted, for 10% faster writing. The story prompt drafted nothing and lost nothing. Cheap to leave on.
 - **Pinning threads to the big cores:** no gain (79.0 / 31.2 vs 77.8 / 30.5).
 - **Vulkan:** all five memory settings crashed within about 1 s, each at the same spot: `ggml_backend_buft_alloc_buffer_n`, allocating the model's GPU buffer. Memory settings don't help, so it needs a code fix in llama.cpp's Vulkan backend (or a newer release). The 4B wasn't on the phone.
+
+## Keeping the empty think block in past answers (Mac CPU, 2026-12-29, owner's answer 36.10)
+
+**The question.** With thinking off, the app writes after `<|im_start|>assistant\n<think>\n\n</think>\n\n`. It then rewrites the turn the way the GGUF template shows past answers, without the empty think block, by restoring a snapshot and re-reading the answer ("Saving the chat…"). On the phone that re-read costs about 13 s per 1,000 answer tokens with the 2B in Faster mode (it reads about 75 tokens a second). Keeping the empty think block would skip it. Would it change later answers?
+
+**The test** (`bench/mac/think_block_history.py`, results in `bench/results/mac/think-block-*.json`):
+- 60 three-turn chats from a fixed seed. The last question depends on the earlier turns:
+  - 20 *chain* chats: a × b, then + c, then − d;
+  - 20 *recall* chats: a name and a city, then a sum, then "which city?";
+  - 20 *list* chats: four words, then "how many?", then "the third word?".
+- The past answers are the right ones and the same in both forms. Only their form differs:
+  - *exact*: as the template shows them (what the app does);
+  - *kept*: with the empty think block left in (no re-read).
+- Each last question is answered greedily (always the most likely token) with a 4-bit cache on the Mac's CPU.
+- "Right" means the answer contains the expected number or word. "KL" measures how far the first answer token's probabilities moved between the two forms, over the top 10 tokens of either: 0 means no change.
+
+| | 2B exact | 2B kept | 4B exact | 4B kept |
+|---|---:|---:|---:|---:|
+| Right, of 60 | 55 | 59 | 60 | 60 |
+| chain / recall / list, of 20 each | 20 / 20 / 15 | 20 / 20 / 19 | 20 / 20 / 20 | 20 / 20 / 20 |
+| Same answer in both forms, of 60 | 22 | | 59 | |
+| Answers with a stray `</think>`, of 60 | 0 | 29 | 0 | 0 |
+| First-token KL: mean / median / largest | 0.451 / 0.060 / 3.958 | | 0.078 / 0.000 / 4.570 | |
+
+**What this shows:**
+- **The 2B learns the empty block's pattern and repeats it.** With past answers kept that way, 29 of its 60 answers had a stray `</think>` in them, and then said the answer again: `142` became `142\n</think>\n\n142`, and `Hanoi` became `Hanoi\n</think>\n\nHanoi`. The app would show that `</think>` in the answer. The "right" count rises from 55 to 59 only because those broken answers still contain the right word, and the kept form happened to fix 4 of the 2B's list answers (in the exact form, 5 were wrong, such as "Rocket" for "basket").
+- **The 4B barely notices:** 59 of 60 answers are the same. The one that differs is only shorter (`302 - 6 = 296` against `296`), and both are right.
+- **So the app keeps the exact form for both** (0.3.0 doesn't change it). For the 4B alone, skipping the re-read looked safe, but the owner decided (2026-12-29) to keep the exact form for both models: one behaviour, the template's own form, and no 4B-only path to test.
+- This is 60 short chats on the Mac's CPU with greedy answers. The phone samples (temperature 0.7) and has longer chats; the 2B's habit would likely show there too.

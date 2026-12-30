@@ -4,7 +4,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.isToggleable
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -24,6 +24,10 @@ import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.performTextInput
 
 @RunWith(AndroidJUnit4::class)
 class SettingsScreenTest {
@@ -116,5 +120,45 @@ class SettingsScreenTest {
     compose.onNodeWithText("The GPU (Vulkan) is off", substring = true).assertExists()
     compose.onNodeWithContentDescription("Back").performClick()
     assertEquals(1, backs)
+  }
+
+  @Test
+  fun `a number box keeps what is typed, key by key`() {
+    // 0.2.0 and before: typing 0 . 3 showed 000, 0.00, 0.30 as the box rewrote itself (seen on the emulator).
+    show()
+    // The first sampler box after the system prompt: picked by place, since its text changes as it's typed in.
+    val box = compose.onAllNodes(hasSetTextAction())[1]
+    box.performScrollTo().assertTextEquals("0.70").performTextClearance()
+    box.performTextInput("0")
+    box.performTextInput(".")
+    box.performTextInput("3")
+    box.assertTextEquals("0.3")
+    assertEquals(0.3f, app.settings.state.value.plain.temperature)
+  }
+
+  @Test
+  fun `numbers show with a dot and take a dot or a comma, in any language`() {
+    val was = java.util.Locale.getDefault()
+    try {
+      java.util.Locale.setDefault(java.util.Locale.GERMANY)
+      assertEquals("0.70", numberText(0.7f, whole = false))
+      assertEquals("20", numberText(20f, whole = true))
+      assertEquals(0.4f, parseNumber("0,4"))
+      assertEquals(0.4f, parseNumber(" 0.4 "))
+      assertNull(parseNumber(""))
+      assertNull(parseNumber("-"))
+    } finally {
+      java.util.Locale.setDefault(was)
+    }
+  }
+
+  @Test
+  fun `turning picture reading off tells the engine`() {
+    app.engine = io.mockk.mockk(relaxed = true) {
+      io.mockk.every { busyChat } returns kotlinx.coroutines.flow.MutableStateFlow(-1L)
+    }
+    show()
+    compose.onNode(isToggleable()).performScrollTo().performClick()
+    io.mockk.verify { app.engine.settingsChanged() }
   }
 }

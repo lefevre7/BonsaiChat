@@ -17,6 +17,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -119,20 +120,39 @@ class ModelStore(
     set(f.name) { it.copy(error = "stopped") }
   }
 
+  /** Stops every download (the notification's Stop, owner's answer 4A). */
+  fun cancelAll() {
+    for (f in Catalog.models.flatMap { listOf(it.model, it.reader) } + known) if (jobs[f.name]?.isActive == true) cancel(f)
+  }
+
   fun delete(m: ModelInfo) {
     for (f in listOf(m.model, m.reader)) {
       cancel(f)
       file(f).delete()
       File(dir, f.name + ".part").delete()
     }
-    _downloads.value = _downloads.value - m.model.name - m.reader.name
-    _version.value++
+    _downloads.update { it - m.model.name - m.reader.name }
+    _version.update { it + 1 }
   }
 
+  // The model and its image reader download side by side: every change is an atomic update.
   private fun set(name: String, change: (Download) -> Download) {
-    val cur = _downloads.value[name] ?: Download(name, 0, 0)
-    _downloads.value = _downloads.value + (name to change(cur))
+    _downloads.update { all -> all + (name to change(all[name] ?: Download(name, 0, 0))) }
   }
+
+  /** Keeps [part] as [f] when it's whole and matches PrismML's sha256; otherwise deletes it. */
+  private fun finish(f: ModelFile, part: File, got: String) {
+    if (part.length() != f.bytes || got != f.sha256) {
+      part.delete()
+      set(f.name) { it.copy(error = "the file didn't match PrismML's checksum; deleted it, try again") }
+      return
+    }
+    part.renameTo(file(f))
+    set(f.name) { it.copy(done = f.bytes, finished = true) }
+    _version.update { it + 1 }
+  }
+
+  private fun hex(d: MessageDigest) = d.digest().joinToString("") { "%02x".format(it) }
 
   private suspend fun fetch(f: ModelFile, url: String) {
     val part = File(dir, f.name + ".part")
@@ -149,52 +169,59 @@ class ModelStore(
           digest.update(buf, 0, n)
         }
       }
-      val conn = URL(url).openConnection() as HttpURLConnection
-      conn.connectTimeout = 15_000
-      conn.readTimeout = 60_000
-      conn.instanceFollowRedirects = true
-      if (part.length() > 0) conn.setRequestProperty("Range", "bytes=${part.length()}-")
-      val code = conn.responseCode
-      if (code == 200 && part.length() > 0) {
-        // The server ignored the range: start over.
-        part.delete()
-        digest.reset()
-      } else if (code != 200 && code != 206) {
-        set(f.name) { it.copy(error = "the server answered HTTP $code") }
+      // A whole part from an earlier try (stopped or closed just before it was kept): there's
+      // nothing left to ask for, and a server answers such a range with HTTP 416.
+      if (part.length() == f.bytes) {
+        finish(f, part, hex(digest))
         return
       }
-      RandomAccessFile(part, "rw").use { out ->
-        out.seek(part.length())
-        conn.inputStream.use { input ->
-          val buf = ByteArray(1 shl 20)
-          var done = part.length()
-          var shown = 0L
-          while (true) {
-            // This download's own job (Stop cancels it); the store's scope is never cancelled.
-            if (!currentCoroutineContext().isActive) return  // stopped: the part stays for a resume
-            val n = input.read(buf)
-            if (n < 0) break
-            out.write(buf, 0, n)
-            digest.update(buf, 0, n)
-            done += n
-            if (done - shown >= (4 shl 20)) {
-              shown = done
-              set(f.name) { it.copy(done = done) }
-            }
+      val conn = URL(url).openConnection() as HttpURLConnection
+      try {
+        conn.connectTimeout = 15_000
+        conn.readTimeout = 60_000
+        conn.instanceFollowRedirects = true
+        if (part.length() > 0) conn.setRequestProperty("Range", "bytes=${part.length()}-")
+        val code = conn.responseCode
+        if (code == 200 && part.length() > 0) {
+          // The server ignored the range: start over.
+          part.delete()
+          digest.reset()
+        } else if (code != 200 && code != 206) {
+          set(f.name) { it.copy(error = "the server answered HTTP $code") }
+          return
+        }
+        receive(f, part, conn, digest)
+      } finally {
+        conn.disconnect()
+      }
+      if (!currentCoroutineContext().isActive) return  // stopped: the part stays for a resume
+      finish(f, part, hex(digest))
+    } catch (t: Throwable) {
+      set(f.name) { it.copy(error = t.message ?: t.toString()) }
+    }
+  }
+
+  private suspend fun receive(f: ModelFile, part: File, conn: HttpURLConnection, digest: MessageDigest) {
+    RandomAccessFile(part, "rw").use { out ->
+      out.seek(part.length())
+      conn.inputStream.use { input ->
+        val buf = ByteArray(1 shl 20)
+        var done = part.length()
+        var shown = 0L
+        while (true) {
+          // This download's own job (Stop cancels it); the store's scope is never cancelled.
+          if (!currentCoroutineContext().isActive) return  // stopped: the part stays for a resume
+          val n = input.read(buf)
+          if (n < 0) break
+          out.write(buf, 0, n)
+          digest.update(buf, 0, n)
+          done += n
+          if (done - shown >= (4 shl 20)) {
+            shown = done
+            set(f.name) { it.copy(done = done) }
           }
         }
       }
-      val got = digest.digest().joinToString("") { "%02x".format(it) }
-      if (part.length() != f.bytes || got != f.sha256) {
-        part.delete()
-        set(f.name) { it.copy(error = "the file didn't match PrismML's checksum; deleted it, try again") }
-        return
-      }
-      part.renameTo(file(f))
-      set(f.name) { it.copy(done = f.bytes, finished = true) }
-      _version.value++
-    } catch (t: Throwable) {
-      set(f.name) { it.copy(error = t.message ?: t.toString()) }
     }
   }
 
@@ -218,14 +245,14 @@ class ModelStore(
           }
         }
       }
-      val sha = digest.digest().joinToString("") { "%02x".format(it) }
+      val sha = hex(digest)
       val match = known.firstOrNull { it.sha256 == sha && it.bytes == tmp.length() }
       if (match == null) {
         tmp.delete()
         return "not one of PrismML's Bonsai 2 files this app knows (checked by sha256)"
       }
       tmp.renameTo(file(match))
-      _version.value++
+      _version.update { it + 1 }
       "imported ${match.name}"
     } catch (e: Exception) {
       tmp.delete()

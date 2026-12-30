@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -28,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,15 +37,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import io.github.lefevre7.bonsaichat.BonsaiApp
+import io.github.lefevre7.bonsaichat.data.Chat
 import io.github.lefevre7.bonsaichat.data.KvChoice
 import io.github.lefevre7.bonsaichat.data.SpeedMode
 import io.github.lefevre7.bonsaichat.engine.SamplerSettings
 import io.github.lefevre7.bonsaichat.util.BigCores
 import io.github.lefevre7.bonsaichat.util.MemoryInfo
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -51,13 +56,13 @@ fun SettingsScreen(app: BonsaiApp, openLicenses: () -> Unit = {}, back: () -> Un
   val c = LocalContext.current
   val s by app.settings.state.collectAsState()
   val dbVersion by app.db.version.collectAsState()
-  var toDelete by remember { mutableStateOf<io.github.lefevre7.bonsaichat.data.Chat?>(null) }
+  var toDelete by remember { mutableStateOf<Chat?>(null) }
   toDelete?.let { chat ->
-    androidx.compose.material3.AlertDialog(
+    AlertDialog(
       onDismissRequest = { toDelete = null },
       title = { Text("Delete this chat?") },
       text = { Text("\"${chat.title.ifBlank { "New chat" }}\", its pictures and its memory file are deleted for good.") },
-      confirmButton = { TextButton(onClick = { app.engine.forgetChat(chat.id); app.db.deleteChat(chat.id); toDelete = null }) { Text("Delete") } },
+      confirmButton = { TextButton(onClick = { deleteChat(app, chat.id); toDelete = null }) { Text("Delete") } },
       dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Cancel") } },
     )
   }
@@ -88,7 +93,10 @@ fun SettingsScreen(app: BonsaiApp, openLicenses: () -> Unit = {}, back: () -> Un
 
       Section("Pictures")
       Row(verticalAlignment = Alignment.CenterVertically) {
-        Switch(checked = s.imageReader, onCheckedChange = { v -> app.settings.update { it.copy(imageReader = v) } })
+        Switch(checked = s.imageReader, onCheckedChange = { v ->
+          app.settings.update { it.copy(imageReader = v) }
+          app.engine.settingsChanged()  // off: the loaded image reader's memory is freed (9A)
+        })
         Text("  Read pictures (loads the image reader, about 365 MB, the first time a chat has a picture)")
       }
       FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -159,9 +167,19 @@ private fun SamplerEditor(v: SamplerSettings, defaults: SamplerSettings, onChang
   OutlinedButton(onClick = { onChange(defaults) }) { Text("Reset to PrismML's values") }
 }
 
+/** A value as its number box shows it: "20", or "0.70" (with a dot in every language). */
+internal fun numberText(value: Float, whole: Boolean) = if (whole) value.toInt().toString() else String.format(Locale.ROOT, "%.2f", value)
+
+/** What was typed, as a number: a dot or a comma for decimals; null while it isn't one yet ("", "-"). */
+internal fun parseNumber(text: String): Float? = text.trim().replace(',', '.').toFloatOrNull()
+
 @Composable
 private fun FloatRow(label: String, value: Float, min: Float, max: Float, whole: Boolean = false, onChange: (Float) -> Unit) {
-  var text by remember(value) { mutableStateOf(if (whole) value.toInt().toString() else "%.2f".format(value)) }
+  // The box keeps what's being typed and shows the saved value again only when it isn't focused
+  // (the slider moved, or Reset). Rewriting it while typing turned "0." into "0.00".
+  var text by remember { mutableStateOf(numberText(value, whole)) }
+  var focused by remember { mutableStateOf(false) }
+  LaunchedEffect(value, focused) { if (!focused) text = numberText(value, whole) }
   Row(verticalAlignment = Alignment.CenterVertically) {
     Column(Modifier.weight(1f)) {
       Text(label, style = MaterialTheme.typography.bodySmall)
@@ -170,7 +188,8 @@ private fun FloatRow(label: String, value: Float, min: Float, max: Float, whole:
     }
     OutlinedTextField(value = text, onValueChange = {
       text = it
-      it.toFloatOrNull()?.let { f -> onChange(f.coerceIn(min, max)) }
-    }, modifier = Modifier.width(88.dp), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+      parseNumber(it)?.let { f -> onChange(f.coerceIn(min, max)) }
+    }, modifier = Modifier.width(88.dp).onFocusChanged { focused = it.isFocused }, singleLine = true,
+       keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
   }
 }

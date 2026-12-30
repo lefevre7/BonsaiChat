@@ -57,6 +57,23 @@ It must work on the owner's Galaxy S21 FE and on other people's phones.
 | 33 | GPU | CPU only for now. Retry Vulkan with a later llama.cpp release. |
 | 34 | Next step | Build the app; the 4B is tested inside it. |
 | 35 | Delete chat (owner, 2026-12-29) | Settings' per-chat button is **Delete chat**: it asks first, then deletes the whole chat (messages, pictures, memory file). Deleting only the memory file stays in the chat's ⋮ menu. Built in 0.1.1. |
+| 36 | Review fixes (owner, 2026-12-29, all A) | The 0.1.1 review's 24 answers, built in 0.3.0: |
+| 36.1 | Scope | Fix every bug the review found. |
+| 36.2 | Attachment limit | One message carries at most 350,000 characters (about 90K tokens, what a 100K chat can read). A longer file is cut to 340,000, with a note, so a question still fits. |
+| 36.3 | Stop while saving | Stop is hidden while a turn is saved, and saving can't be stopped. |
+| 36.4 | Notification Stop | Stops the answer and the downloads. |
+| 36.5 | Auto mode | Keeps the mode the model loaded with (no reload between chats); it moves to Less memory only when Faster no longer fits. Mapped weights aren't counted twice. |
+| 36.6 | Re-reading a chat | Only questions that got an answer are re-read, as the memory holds them. |
+| 36.7 | Chat full | A note stays in the chat, as well as the dialog. |
+| 36.8 | Delete while writing | The answer is stopped first, then the chat (or its memory file) is deleted. |
+| 36.9 | Image reader | Freed when picture reading is turned off. |
+| 36.10 | Saving speed | Measure on the Mac whether keeping the empty think block in past answers (no re-read) changes answers, before deciding (`docs/RESULTS.md`). Measured: the 2B then wrote a stray `</think>` in 29 of 60 answers; the 4B was unaffected (59 of 60 the same). **Owner's decision (2026-12-29): keep the exact form for both models**, re-read included. |
+| 36.11 | Backup | No cloud backup; moving to a new phone (device-to-device) brings everything. |
+| 36.12 | Plain HTTP | Kept for the Wi-Fi computer (sha256 protects the files), with a comment. |
+| 36.13 | Share-to | Only `content://` addresses are read. |
+| 36.14–36.21 | Process | Lint at every change (warnings fail it; decided exceptions in `app/lint.xml`); no Android 37 yet; coverage minimums keep rising; tests use the current Compose test rules; device tests start with no models or chats; the fake engine follows the engine's Stop rules; all the small fixes; unused code removed. |
+| 36.22–36.24 | Release | A minor version (0.3.0, since another session's licenses screen took 0.2.0); one local commit, not pushed; the APK goes to `build-out/serve` for the phone test. |
+| 37 | GitHub release (owner, 2026-12-29) | A separate `unsignedRelease` build type makes the unsigned APK (same app id, minify off); the debug-signed `release` stays for phone tests. Open-source notices live in Settings (the licenses screen). Claude builds and commits locally; the owner signs, pushes and publishes. |
 | — | Samplers | PrismML's values are the defaults. Every value can be changed with a slider or a number field on a settings screen. |
 
 **PrismML's samplers:**

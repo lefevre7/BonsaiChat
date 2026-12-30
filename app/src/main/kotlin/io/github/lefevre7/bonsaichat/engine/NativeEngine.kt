@@ -14,7 +14,6 @@ data class EngineStats(
   val genTokens: Int,
   val genMs: Double,
   val firstTokenMs: Double,
-  val hitLimit: Boolean,
   val cancelled: Boolean,
 ) {
   val readTokS: Double get() = if (promptMs > 0) promptTokens * 1000.0 / promptMs else 0.0
@@ -26,7 +25,8 @@ data class EngineStats(
  * EngineManager uses it from one thread only.
  */
 class NativeEngine : Llm {
-  private var h: Long = nCreate()
+  @Volatile private var h: Long = nCreate()
+  private val lock = Any()
 
   override fun loadModel(path: String, threads: Int, repack: Boolean) = nLoadModel(h, path, threads, repack)
   override fun newContext(nCtx: Int, kvK: String, kvV: String) = nNewContext(h, nCtx, kvK, kvV)
@@ -45,12 +45,15 @@ class NativeEngine : Llm {
               intArrayOf(s.topK, s.penaltyLastN, seed, maxTokens),
               PieceCallback { bytes -> onText(String(bytes, Charsets.UTF_8)) })
 
-  override fun cancel() = nCancel(h)
+  // cancel() comes from the screen or the notification while close() may run on the engine
+  // thread: the lock keeps it from reaching a freed engine.
+  override fun cancel() = synchronized(lock) { if (h != 0L) nCancel(h) }
+  override fun resetCancel() = nResetCancel(h)
+  override fun setCancellable(on: Boolean) = nSetCancellable(h, on)
   override fun saveState(path: String) = nSaveState(h, path)
   override fun loadState(path: String) = nLoadState(h, path)
   override fun growContext(nCtx: Int) = nGrowContext(h, nCtx)
   override fun clear() = nClear(h)
-  override val nPast: Int get() = nNPast(h)
   override val nCtx: Int get() = nNCtx(h)
   /** Cache cells in use (a picture fills 512 even though it moves the position less). */
   override var nTokens: Int
@@ -61,10 +64,10 @@ class NativeEngine : Llm {
 
   override fun stats(): EngineStats {
     val v = nStats(h)
-    return EngineStats(v[0].toInt(), v[1], v[2].toInt(), v[3], v[4], v[5] != 0.0, v[6] != 0.0)
+    return EngineStats(v[0].toInt(), v[1], v[2].toInt(), v[3], v[4], v[5] != 0.0)
   }
 
-  override fun close() {
+  override fun close() = synchronized(lock) {
     if (h != 0L) nDestroy(h)
     h = 0L
   }
@@ -101,11 +104,12 @@ class NativeEngine : Llm {
     @JvmStatic external fun nEvalWithImages(h: Long, text: ByteArray, widths: IntArray, heights: IntArray, rgbs: Array<ByteArray>): Boolean
     @JvmStatic external fun nGenerate(h: Long, sampling: FloatArray, ints: IntArray, cb: PieceCallback): Boolean
     @JvmStatic external fun nCancel(h: Long)
+    @JvmStatic external fun nResetCancel(h: Long)
+    @JvmStatic external fun nSetCancellable(h: Long, on: Boolean)
     @JvmStatic external fun nSaveState(h: Long, path: String): Boolean
     @JvmStatic external fun nLoadState(h: Long, path: String): Boolean
     @JvmStatic external fun nGrowContext(h: Long, nCtx: Int): Boolean
     @JvmStatic external fun nClear(h: Long)
-    @JvmStatic external fun nNPast(h: Long): Int
     @JvmStatic external fun nNCtx(h: Long): Int
     @JvmStatic external fun nNTokens(h: Long): Int
     @JvmStatic external fun nSetNTokens(h: Long, n: Int)

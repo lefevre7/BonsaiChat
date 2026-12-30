@@ -13,12 +13,16 @@ interface Llm : AutoCloseable {
   fun evalText(text: String): Boolean
   fun evalWithImages(text: String, images: List<RgbImage>): Boolean
   fun generate(s: SamplerSettings, maxTokens: Int, seed: Int, onText: (String) -> Boolean): Boolean
+  /** Asks reads and writes to stop (any thread). It stays asked until [resetCancel]. */
   fun cancel()
+  /** Forgets a [cancel]: the manager calls it as each turn starts. */
+  fun resetCancel()
+  /** While false (the manager saving a turn), a [cancel] is kept but has no effect. */
+  fun setCancellable(on: Boolean)
   fun saveState(path: String): Boolean
   fun loadState(path: String): Boolean
   fun growContext(nCtx: Int): Boolean
   fun clear()
-  val nPast: Int
   val nCtx: Int
   /** Cache cells in use (a picture fills 512 even though it moves the position less). */
   var nTokens: Int

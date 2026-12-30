@@ -75,7 +75,7 @@ bool Engine::fail(const std::string& msg) {
   return false;
 }
 
-bool Engine::abort_cb(void* data) { return static_cast<Engine*>(data)->cancel_.load(); }
+bool Engine::abort_cb(void* data) { return static_cast<Engine*>(data)->stopping(); }
 
 bool Engine::load_model(const std::string& path, int n_threads, bool repack) {
   auto mp = llama_model_default_params();
@@ -182,7 +182,7 @@ bool Engine::decode_tokens(const std::vector<int32_t>& tokens, bool logits_last)
     if (logits_last && i == tokens.size()) llama_batch_ext_set_output_logits(b, idx, true);
     int ret = llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, b);
     if (ret != 0) {
-      ok = fail(cancel_ ? "stopped" : (ret == 1 ? "the context is full" : "decode failed (" + std::to_string(ret) + ")"));
+      ok = fail(stopping() ? "stopped" : (ret == 1 ? "the context is full" : "decode failed (" + std::to_string(ret) + ")"));
       break;
     }
     n_past_ += added;
@@ -195,7 +195,6 @@ bool Engine::decode_tokens(const std::vector<int32_t>& tokens, bool logits_last)
 
 bool Engine::eval_text(const std::string& text) {
   if (!ctx_) return fail("no context");
-  cancel_ = false;
   const llama_vocab* vocab = llama_model_get_vocab(model_);
   int n = -llama_tokenize(vocab, text.data(), static_cast<int32_t>(text.size()), nullptr, 0, false, true);
   std::vector<int32_t> tokens(n > 0 ? n : 0);
@@ -212,7 +211,6 @@ bool Engine::eval_with_images(const std::string& text, const std::vector<int>& w
                               const std::vector<int>& heights, const std::vector<const uint8_t*>& rgbs) {
   if (!ctx_) return fail("no context");
   if (!mtmd_) return fail("the image reader is not loaded");
-  cancel_ = false;
   std::vector<mtmd_bitmap*> bitmaps;
   for (size_t i = 0; i < rgbs.size(); ++i) {
     bitmaps.push_back(mtmd_bitmap_init(static_cast<uint32_t>(widths[i]), static_cast<uint32_t>(heights[i]), rgbs[i]));
@@ -233,7 +231,7 @@ bool Engine::eval_with_images(const std::string& text, const std::vector<int>& w
       carried_logits_.clear();
       r = mtmd_helper_eval_chunks(mtmd_, ctx_, chunks, n_past_, 0, kBatch, true, &new_n_past);
       has_logits_ = r == 0;
-      if (r != 0) ok = fail(cancel_ ? "stopped" : "could not read the images");
+      if (r != 0) ok = fail(stopping() ? "stopped" : "could not read the images");
       n_past_ = static_cast<int>(new_n_past);
       if (r == 0) n_tokens_ += static_cast<int>(n_tokens);
       stats_.prompt_tokens = static_cast<int>(n_tokens);
@@ -249,11 +247,9 @@ bool Engine::generate(const Sampling& s, int max_tokens, const std::function<boo
   if (!ctx_) return fail("no context");
   // llama.cpp aborts the app when asked to sample with no logits; say so instead.
   if (!has_logits_ && carried_logits_.empty()) return fail("nothing to write from: read something first");
-  cancel_ = false;
   stats_.gen_tokens = 0;
   stats_.gen_ms = 0;
   stats_.first_token_ms = 0;
-  stats_.hit_limit = false;
   stats_.cancelled = false;
   const llama_vocab* vocab = llama_model_get_vocab(model_);
 
@@ -272,7 +268,7 @@ bool Engine::generate(const Sampling& s, int max_tokens, const std::function<boo
   bool ok = true;
   double t0 = now_ms();
   for (int i = 0; i < max_tokens; ++i) {
-    if (cancel_) {
+    if (stopping()) {
       stats_.cancelled = true;
       break;
     }
@@ -291,19 +287,24 @@ bool Engine::generate(const Sampling& s, int max_tokens, const std::function<boo
     if (llama_vocab_is_eog(vocab, tok)) break;
     char buf[256];
     int n = llama_token_to_piece(vocab, tok, buf, sizeof(buf), 0, true);
-    if (n > 0) pending.append(buf, static_cast<size_t>(n));
+    if (n > 0) {
+      pending.append(buf, static_cast<size_t>(n));
+    } else if (n < 0) {  // a piece longer than buf: -n is the size it needs
+      std::string big(static_cast<size_t>(-n), '\0');
+      int m = llama_token_to_piece(vocab, tok, &big[0], -n, 0, true);
+      if (m > 0) pending.append(big.data(), static_cast<size_t>(m));
+    }
     size_t whole = utf8_complete(pending);
     if (whole > 0) {
       if (!on_piece(pending.substr(0, whole))) stats_.cancelled = true;
       pending.erase(0, whole);
     }
     if (!decode_tokens({tok}, true)) {
-      if (cancel_) stats_.cancelled = true; else ok = false;
+      if (stopping()) stats_.cancelled = true; else ok = false;
       break;
     }
     ++stats_.gen_tokens;
     if (stats_.cancelled) break;
-    if (i == max_tokens - 1) stats_.hit_limit = true;
   }
   if (!pending.empty()) on_piece(pending);
   stats_.gen_ms = now_ms() - t0;

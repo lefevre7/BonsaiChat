@@ -3,6 +3,7 @@ package io.github.lefevre7.bonsaichat.util
 import android.app.ActivityManager
 import android.content.Context
 import android.os.Debug
+import android.os.storage.StorageManager
 import java.io.File
 
 /**
@@ -47,5 +48,9 @@ object MemoryInfo {
     return mi.totalPss / 1000L
   }
 
-  fun freeStorageMb(c: Context): Long = c.filesDir.usableSpace / 1_000_000
+  /** Storage the app can use now, in MB, counting other apps' caches Android would clear for it. */
+  fun freeStorageMb(c: Context): Long = runCatching {
+    val sm = c.getSystemService(StorageManager::class.java)
+    sm.getAllocatableBytes(sm.getUuidForPath(c.filesDir)) / 1_000_000
+  }.getOrElse { c.filesDir.usableSpace / 1_000_000 }
 }

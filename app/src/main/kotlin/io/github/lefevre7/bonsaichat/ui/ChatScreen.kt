@@ -56,6 +56,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,15 +78,27 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Pictures and files waiting in the composer. */
-class Attachments {
+/** A chat's composer: its text, pictures, files and picture detail, until it's sent (BonsaiApp keeps one per chat). */
+class Draft {
+  var text by mutableStateOf("")
   val images = mutableStateListOf<File>()
   val files = mutableStateListOf<TextFile>()
+  var fineDetail by mutableStateOf(false)
+
+  /** Characters the message would carry: its text and its files' text. */
+  val chars: Int get() = text.length + files.sumOf { it.text.length }
+
+  fun clear() {
+    text = ""
+    images.clear()
+    files.clear()
+    fineDetail = false
+  }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChatScreen(app: BonsaiApp, chatId: Long, shared: Attachments?, back: () -> Unit, openChat: (Long) -> Unit) {
+fun ChatScreen(app: BonsaiApp, chatId: Long, back: () -> Unit, openChat: (Long) -> Unit) {
   val c = LocalContext.current
   val scope = rememberCoroutineScope()
   val dbVersion by app.db.version.collectAsState()
@@ -93,13 +106,12 @@ fun ChatScreen(app: BonsaiApp, chatId: Long, shared: Attachments?, back: () -> U
   val messages = remember(dbVersion) { app.db.messages(chatId) }
   val live by app.engine.live.collectAsState()
   val busyChat by app.engine.busyChat.collectAsState()
+  val stoppable by app.engine.stoppable.collectAsState()
   val status by app.engine.status.collectAsState()
   val speedNote by app.engine.speedNote.collectAsState()
   val settings by app.settings.state.collectAsState()
   val busyHere = busyChat == chatId
-  var text by remember { mutableStateOf("") }
-  val attach = remember { shared ?: Attachments() }
-  var fineDetail by remember { mutableStateOf(false) }
+  val draft = remember { app.draft(chatId) }
   var menu by remember { mutableStateOf(false) }
   var attachMenu by remember { mutableStateOf(false) }
   var contextFull by remember { mutableStateOf(false) }
@@ -122,34 +134,37 @@ fun ChatScreen(app: BonsaiApp, chatId: Long, shared: Attachments?, back: () -> U
     if (n > 0) list.animateScrollToItem(n - 1)
   }
 
-  fun addImages(uris: List<Uri>) = scope.launch {
+  fun addImages(uris: List<Uri>, after: () -> Unit = {}) = scope.launch {
     for (u in uris) {
-      if (attach.images.size >= 4) {
+      if (draft.images.size >= 4) {
         snack.showSnackbar("Up to 4 pictures per message.")
         break
       }
-      withContext(Dispatchers.IO) { Media.importImage(c, u) }?.let { attach.images += it }
+      withContext(Dispatchers.IO) { Media.importImage(c, u) }?.let { draft.images += it }
     }
+    after()
   }
   val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { addImages(it) }
-  var cameraFile by remember { mutableStateOf<File?>(null) }
+  // Saved across Android rebuilding the screen: the camera app may take long enough for that.
+  var cameraPath by rememberSaveable { mutableStateOf("") }
   val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-    val f = cameraFile
-    if (ok && f != null) addImages(listOf(Uri.fromFile(f)))
+    val f = File(cameraPath)
+    if (ok && cameraPath.isNotEmpty()) addImages(listOf(Uri.fromFile(f))) { f.delete() }  // copied into the app: the photo goes
+    else f.delete()
   }
   val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
     if (uri != null) scope.launch {
       val tf = withContext(Dispatchers.IO) { Media.readTextFile(c, uri) }
       if (tf == null) snack.showSnackbar("Couldn't read that file.")
       else {
-        attach.files += tf
+        draft.files += tf
         if (tf.note.isNotEmpty()) snack.showSnackbar(tf.note)
       }
     }
   }
 
-  if (chat == null) {
-    back()
+  if (chat == null) {  // deleted
+    LaunchedEffect(Unit) { back() }
     return
   }
   val model = Catalog.byId(chat.modelId)
@@ -168,14 +183,15 @@ fun ChatScreen(app: BonsaiApp, chatId: Long, shared: Attachments?, back: () -> U
         actions = {
           IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More") }
           DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text("Continue in a new chat with a summary") }, onClick = {
-              menu = false
-              app.engine.summarizeToNewChat(chatId) { id -> scope.launch { openChat(id) } }
-            })
+            DropdownMenuItem(text = { Text("Continue in a new chat with a summary") },
+                             enabled = messages.any { (it.role == "user" || it.role == "assistant") && it.text.isNotBlank() },
+                             onClick = {
+                               menu = false
+                               app.engine.summarizeToNewChat(chatId) { id -> scope.launch { openChat(id) } }
+                             })
             DropdownMenuItem(text = { Text("Delete this chat's memory file (keeps the text)") }, onClick = {
               menu = false
-              app.engine.forgetChat(chatId)
-              app.db.deleteMemory(chatId)
+              app.engine.deleteMemory(chatId)
             })
           }
         },
@@ -199,31 +215,35 @@ fun ChatScreen(app: BonsaiApp, chatId: Long, shared: Attachments?, back: () -> U
         }
       }
       if (busyHere && status.isNotEmpty()) {
-        Text(status + (live?.let { if (it.chatId == chatId && it.tokS > 0) " %.1f tokens/s".format(it.tokS) else "" } ?: ""),
+        val speed = live?.takeIf { it.chatId == chatId && it.tokS > 0 && status.startsWith("Writing") }
+        Text(status + (speed?.let { " %.1f tokens/s".format(it.tokS) } ?: ""),
              style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp))
       } else if (busyChat >= 0 && !busyHere) {
         Text("Waiting: another chat is writing.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp))
       }
       // Attachments
-      if (attach.images.isNotEmpty() || attach.files.isNotEmpty()) {
+      if (draft.images.isNotEmpty() || draft.files.isNotEmpty()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          for (f in attach.images) Box {
+          for (f in draft.images) Box {
             val bmp = remember(f) { Media.thumbnail(f, 160) }
             bmp?.let { Image(it.asImageBitmap(), null, Modifier.size(64.dp), contentScale = ContentScale.Crop) }
-            IconButton(onClick = { attach.images.remove(f) }, modifier = Modifier.size(24.dp).align(Alignment.TopEnd)
+            IconButton(onClick = { draft.images.remove(f); f.delete() }, modifier = Modifier.size(24.dp).align(Alignment.TopEnd)
               .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))) { Icon(Icons.Default.Close, "Remove") }
           }
-          for (f in attach.files) FilterChip(selected = true, onClick = { attach.files.remove(f) },
-                                             label = { Text("${f.name} (${f.text.length / 1000}K chars) ✕") })
+          for (f in draft.files) FilterChip(selected = true, onClick = { draft.files.remove(f) },
+                                            label = { Text("${f.name} (${charsLabel(f.text.length)}) ✕") })
         }
       }
       Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
           verticalAlignment = Alignment.CenterVertically) {
         FilterChip(selected = chat.think, onClick = { app.db.setThink(chatId, !chat.think) }, label = { Text("Think") })
-        if (attach.images.isNotEmpty()) FilterChip(selected = fineDetail, onClick = { fineDetail = !fineDetail },
-                                                   label = { Text(if (fineDetail) "Fine detail (1,024)" else "Detail 512") })
-        if (!settings.imageReader && attach.images.isNotEmpty()) Text("Image reading is off in Settings", style = MaterialTheme.typography.bodySmall)
+        // Fine detail only means something when Settings' picture detail is below 1,024.
+        if (draft.images.isNotEmpty() && settings.imageTokens < 1024) {
+          FilterChip(selected = draft.fineDetail, onClick = { draft.fineDetail = !draft.fineDetail },
+                     label = { Text(if (draft.fineDetail) "Fine detail (1,024)" else "Detail ${settings.imageTokens}") })
+        }
+        if (!settings.imageReader && draft.images.isNotEmpty()) Text("Image reading is off in Settings", style = MaterialTheme.typography.bodySmall)
       }
       Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box {
@@ -236,7 +256,7 @@ fun ChatScreen(app: BonsaiApp, chatId: Long, shared: Attachments?, back: () -> U
             DropdownMenuItem(text = { Text("Camera") }, onClick = {
               attachMenu = false
               val f = File(File(c.cacheDir, "camera").apply { mkdirs() }, "photo-${System.currentTimeMillis()}.jpg")
-              cameraFile = f
+              cameraPath = f.path
               takePicture.launch(FileProvider.getUriForFile(c, "${c.packageName}.files", f))
             })
             DropdownMenuItem(text = { Text("Text or PDF file") }, onClick = {
@@ -245,19 +265,24 @@ fun ChatScreen(app: BonsaiApp, chatId: Long, shared: Attachments?, back: () -> U
             })
           }
         }
-        OutlinedTextField(value = text, onValueChange = { text = it }, modifier = Modifier.weight(1f),
+        OutlinedTextField(value = draft.text, onValueChange = { draft.text = it }, modifier = Modifier.weight(1f),
                           placeholder = { Text("Message") }, maxLines = 6)
-        if (busyHere) {
+        // Stop while it can stop something: not while the model loads or the turn is saved (3A).
+        if (busyHere && stoppable) {
           OutlinedButton(onClick = { app.engine.stop() }, modifier = Modifier.padding(start = 6.dp)) { Text("Stop") }
         } else {
           FilledIconButton(
-            enabled = (text.isNotBlank() || attach.images.isNotEmpty() || attach.files.isNotEmpty()) && model != null && app.models.hasModel(model),
+            enabled = (draft.text.isNotBlank() || draft.images.isNotEmpty() || draft.files.isNotEmpty()) && model != null && app.models.hasModel(model),
             onClick = {
-              app.engine.send(chatId, text.trim(), attach.images.toList(), attach.files.toList(), fineDetail)
-              text = ""
-              attach.images.clear()
-              attach.files.clear()
-              fineDetail = false
+              if (draft.chars > Media.MAX_MESSAGE_CHARS) {
+                scope.launch {
+                  snack.showSnackbar("This message is too long: ${"%,d".format(draft.chars)} characters, and one message can carry " +
+                    "${"%,d".format(Media.MAX_MESSAGE_CHARS)} (about 90K tokens). Remove a file or shorten it.")
+                }
+              } else {
+                app.engine.send(chatId, draft.text.trim(), draft.images.toList(), draft.files.toList(), draft.fineDetail)
+                draft.clear()
+              }
             },
             modifier = Modifier.padding(start = 6.dp),
           ) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
@@ -321,8 +346,8 @@ private fun MessageBubble(m: Message, liveTokS: Double = 0.0, onDetails: () -> U
         }
       }
     }
-    "note" -> Text(m.text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary,
-                   modifier = Modifier.padding(horizontal = 8.dp))
+    "note" -> Markdown(m.text, Modifier.padding(horizontal = 8.dp), MaterialTheme.typography.bodySmall,
+                       MaterialTheme.colorScheme.secondary)
     else -> Column(Modifier.fillMaxWidth().clickable { onDetails() }) {
       var showThinking by remember { mutableStateOf(false) }
       if (m.thinking.isNotEmpty()) {
@@ -341,3 +366,6 @@ private fun MessageBubble(m: Message, liveTokS: Double = 0.0, onDetails: () -> U
     }
   }
 }
+
+/** "800 chars" or "3K chars": a file's size in the composer. */
+internal fun charsLabel(n: Int) = if (n < 1000) "$n chars" else "${n / 1000}K chars"

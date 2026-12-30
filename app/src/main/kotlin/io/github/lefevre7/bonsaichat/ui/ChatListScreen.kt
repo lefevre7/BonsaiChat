@@ -3,6 +3,7 @@ package io.github.lefevre7.bonsaichat.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,6 +41,7 @@ import io.github.lefevre7.bonsaichat.BonsaiApp
 import io.github.lefevre7.bonsaichat.data.Catalog
 import io.github.lefevre7.bonsaichat.data.Chat
 import io.github.lefevre7.bonsaichat.data.KvChoice
+import io.github.lefevre7.bonsaichat.engine.MemoryPlan
 import java.text.DateFormat
 import java.util.Date
 
@@ -73,7 +75,8 @@ fun ChatListScreen(app: BonsaiApp, openChat: (Long) -> Unit, openModels: () -> U
              else "Tap New chat to start.")
         if (downloaded.isEmpty()) Button(onClick = openModels) { Text("Download a model") }
       }
-    } else LazyColumn(Modifier.padding(pad).fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
+    // Room at the bottom so the New chat button doesn't cover the last chat's Delete (in landscape too).
+    } else LazyColumn(Modifier.padding(pad).fillMaxSize(), contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 88.dp),
                verticalArrangement = Arrangement.spacedBy(8.dp)) {
       items(chats, key = { it.id }) { chat ->
         Card(Modifier.fillMaxWidth().clickable { openChat(chat.id) }) {
@@ -102,13 +105,19 @@ fun ChatListScreen(app: BonsaiApp, openChat: (Long) -> Unit, openModels: () -> U
       onDismissRequest = { toDelete = null },
       title = { Text("Delete this chat?") },
       text = { Text("\"${chat.title.ifBlank { "New chat" }}\", its pictures and its memory file are deleted for good.") },
-      confirmButton = { TextButton(onClick = { app.engine.forgetChat(chat.id); app.db.deleteChat(chat.id); toDelete = null }) { Text("Delete") } },
+      confirmButton = { TextButton(onClick = { deleteChat(app, chat.id); toDelete = null }) { Text("Delete") } },
       dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Cancel") } },
     )
   }
 }
 
-fun ctxLabel(n: Int) = if (n >= 100_000) "100K" else "${n / 1024}K"
+fun ctxLabel(n: Int) = MemoryPlan.label(n)
+
+/** Deletes a chat and its draft; a chat being written is stopped first (owner's answer 8A). */
+fun deleteChat(app: BonsaiApp, chatId: Long) {
+  app.dropDraft(chatId)
+  app.engine.deleteChat(chatId)
+}
 
 /** Model picker for a new chat (owner's answer 17): the default is the last model used. */
 @Composable

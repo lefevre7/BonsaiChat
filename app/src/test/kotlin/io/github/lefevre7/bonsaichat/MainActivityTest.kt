@@ -3,7 +3,7 @@ package io.github.lefevre7.bonsaichat
 import android.content.Intent
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -18,6 +18,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import androidx.compose.ui.test.performTextInput
+import org.robolectric.shadows.ShadowToast
 
 /** The app as a whole: screens, Back, and "Share to Bonsai Chat". */
 @RunWith(AndroidJUnit4::class)
@@ -80,11 +82,63 @@ class MainActivityTest {
       .putExtra(Intent.EXTRA_TEXT, "Please summarize this.")
     ActivityScenario.launch<MainActivity>(share).use {
       compose.waitForIdle()
-      compose.onNodeWithText("shared text (0K chars) ✕").assertIsDisplayed()
+      compose.onNodeWithText("shared text (22 chars) ✕").assertIsDisplayed()
       val chat = app.db.chats().single()
       assertEquals("2b", chat.modelId)
       compose.onNodeWithContentDescription("Back").performClick()
       compose.onAllNodesWithText("New chat", useUnmergedTree = true).assertCountEquals(2)  // the new chat's card and the button
+    }
+  }
+
+  @Test
+  fun `turning the phone keeps the open chat and what was being typed`() {
+    // 0.2.0 and before: a turn of the phone went back to the chat list and lost the draft (seen on the emulator).
+    TestData.fakeDownload(app.models, TestData.twoB)
+    val id = TestData.chat(app.db, "Trip")
+    ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+      compose.onNodeWithText("Trip").performClick()
+      compose.onNodeWithText("Message").performTextInput("Half-typed question")
+      scenario.recreate()
+      compose.onNodeWithText("Half-typed question").assertIsDisplayed()
+      compose.onNodeWithText("Trip").assertIsDisplayed()
+      assertEquals("Half-typed question", app.draft(id).text)
+    }
+  }
+
+  @Test
+  fun `every screen comes back after Android rebuilds the activity`() {
+    for (s in listOf(Screen.Chats, Screen.Chat(42), Screen.Models, Screen.Settings, Screen.Licenses)) {
+      val b = android.os.Bundle()
+      Screen.save(s, b)
+      assertEquals(s, Screen.restore(b))
+    }
+    assertEquals(Screen.Chats, Screen.restore(null))
+  }
+
+  @Test
+  fun `a share is handled once, not again when the phone turns`() {
+    TestData.fakeDownload(app.models, TestData.twoB)
+    val share = Intent(app, MainActivity::class.java).setAction(Intent.ACTION_SEND).setType("text/plain")
+      .putExtra(Intent.EXTRA_TEXT, "Please summarize this.")
+    ActivityScenario.launch<MainActivity>(share).use { scenario ->
+      compose.waitForIdle()
+      scenario.recreate()
+      compose.waitForIdle()
+      assertEquals(1, app.db.chats().size)
+    }
+  }
+
+  @Test
+  fun `a shared file address is refused, and saying so makes no empty chat`() {
+    // Only content:// addresses (owner's answer 13A): a file:// one could point into the app's own files.
+    TestData.fakeDownload(app.models, TestData.twoB)
+    val f = java.io.File(app.filesDir, "chats.txt").apply { writeText("private") }
+    val share = Intent(app, MainActivity::class.java).setAction(Intent.ACTION_SEND).setType("text/plain")
+      .putExtra(Intent.EXTRA_STREAM, android.net.Uri.fromFile(f))
+    ActivityScenario.launch<MainActivity>(share).use {
+      compose.waitForIdle()
+      assertEquals(0, app.db.chats().size)
+      assertEquals("Couldn't read what was shared.", ShadowToast.getTextOfLatestToast())
     }
   }
 }

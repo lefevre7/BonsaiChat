@@ -63,4 +63,11 @@ class MarkdownParseTest {
       assertTrue(s, out.spanStyles.isEmpty())
     }
   }
+
+  @Test
+  fun `only a hash with a space makes a heading`() {
+    assertEquals(listOf(Block.Para("#hashtag and #include <stdio.h>")), parse("#hashtag and #include <stdio.h>"))
+    assertEquals(listOf(Block.Heading(6, "Six")), parse("###### Six"))
+    assertEquals(listOf(Block.Para("####### seven")), parse("####### seven"))
+  }
 }
