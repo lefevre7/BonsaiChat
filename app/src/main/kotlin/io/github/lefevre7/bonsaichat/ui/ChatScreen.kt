@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -67,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import io.github.lefevre7.bonsaichat.BonsaiApp
 import io.github.lefevre7.bonsaichat.data.Catalog
+import io.github.lefevre7.bonsaichat.data.Db
 import io.github.lefevre7.bonsaichat.data.KvChoice
 import io.github.lefevre7.bonsaichat.data.Message
 import io.github.lefevre7.bonsaichat.engine.EngineEvent
@@ -85,14 +87,70 @@ class Draft {
   val files = mutableStateListOf<TextFile>()
   var fineDetail by mutableStateOf(false)
 
+  /** The question being edited (owner's answer 12B), or null: sending replaces it. */
+  var editing by mutableStateOf<Long?>(null)
+    private set
+  /** The edited question's own pictures: taking one out doesn't delete it until the edit is sent. */
+  private var editedImages: Set<File> = emptySet()
+  /** What the composer held before editing began; it comes back after the edit is sent or cancelled. */
+  private var stash: Stash? = null
+
+  private class Stash(val text: String, val images: List<File>, val files: List<TextFile>, val fineDetail: Boolean)
+
   /** Characters the message would carry: its text and its files' text. */
   val chars: Int get() = text.length + files.sumOf { it.text.length }
+
+  /** Puts a question back in the composer to edit it. */
+  fun startEditing(m: Message) {
+    if (editing == null) stash = Stash(text, images.toList(), files.toList(), fineDetail)
+    else images.filter { it !in editedImages }.forEach { it.delete() }  // switching edits: drop pictures added to the last one
+    editing = m.id
+    editedImages = m.images.map(::File).toSet()
+    text = m.text
+    images.clear()
+    images += editedImages
+    files.clear()
+    files += m.files.filter { it.note != Db.TOO_BIG }
+    fineDetail = false
+  }
+
+  /** Back to what the composer held before; pictures added while editing are deleted. */
+  fun cancelEditing() {
+    images.filter { it !in editedImages }.forEach { it.delete() }
+    restore()
+  }
+
+  /** Takes a picture out; its file goes too, unless it belongs to the question being edited. */
+  fun removeImage(f: File) {
+    images.remove(f)
+    if (f !in editedImages) f.delete()
+  }
+
+  /** The message was sent: an edit's earlier draft comes back, otherwise the composer empties. */
+  fun sent() = restore()
 
   fun clear() {
     text = ""
     images.clear()
     files.clear()
     fineDetail = false
+  }
+
+  /** Every picture file the draft holds, an earlier draft's included (the chat is being deleted). */
+  fun allImages(): List<File> = images.toList() + stash?.images.orEmpty()
+
+  private fun restore() {
+    val st = stash
+    clear()
+    if (st != null) {
+      text = st.text
+      images += st.images
+      files += st.files
+      fineDetail = st.fineDetail
+    }
+    editing = null
+    editedImages = emptySet()
+    stash = null
   }
 }
 
@@ -116,6 +174,7 @@ fun ChatScreen(app: BonsaiApp, chatId: Long, back: () -> Unit, openChat: (Long) 
   var attachMenu by remember { mutableStateOf(false) }
   var contextFull by remember { mutableStateOf(false) }
   var details by remember { mutableStateOf<Message?>(null) }
+  var askEdit by remember { mutableStateOf<Pair<Message, Int>?>(null) }  // the question to edit, and how many messages follow it
   val snack = remember { SnackbarHostState() }
   val list = rememberLazyListState()
 
@@ -207,7 +266,13 @@ fun ChatScreen(app: BonsaiApp, chatId: Long, back: () -> Unit, openChat: (Long) 
           Text("Ask anything, or attach pictures or files with +. Answers are written on this phone; nothing leaves it.",
                style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(8.dp))
         }
-        items(messages, key = { it.id }) { m -> MessageBubble(m, onDetails = { details = m }) }
+        items(messages, key = { it.id }) { m ->
+          MessageBubble(m, onDetails = { details = m }, editEnabled = !busyHere, onEdit = {
+            // Editing replaces this question and deletes what follows it: say so first (13A).
+            val after = messages.count { it.id > m.id }
+            if (after == 0) draft.startEditing(m) else askEdit = m to after
+          })
+        }
         live?.takeIf { it.chatId == chatId }?.let { l ->
           item(key = "live") {
             MessageBubble(Message(-1, chatId, "assistant", l.answer, l.thinking), liveTokS = l.tokS, onDetails = {})
@@ -221,6 +286,13 @@ fun ChatScreen(app: BonsaiApp, chatId: Long, back: () -> Unit, openChat: (Long) 
       } else if (busyChat >= 0 && !busyHere) {
         Text("Waiting: another chat is writing.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp))
       }
+      if (draft.editing != null) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+          Text("Editing your message", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+               modifier = Modifier.weight(1f))
+          TextButton(onClick = { draft.cancelEditing() }) { Text("Cancel editing") }
+        }
+      }
       // Attachments
       if (draft.images.isNotEmpty() || draft.files.isNotEmpty()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
@@ -228,7 +300,7 @@ fun ChatScreen(app: BonsaiApp, chatId: Long, back: () -> Unit, openChat: (Long) 
           for (f in draft.images) Box {
             val bmp = remember(f) { Media.thumbnail(f, 160) }
             bmp?.let { Image(it.asImageBitmap(), null, Modifier.size(64.dp), contentScale = ContentScale.Crop) }
-            IconButton(onClick = { draft.images.remove(f); f.delete() }, modifier = Modifier.size(24.dp).align(Alignment.TopEnd)
+            IconButton(onClick = { draft.removeImage(f) }, modifier = Modifier.size(24.dp).align(Alignment.TopEnd)
               .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))) { Icon(Icons.Default.Close, "Remove") }
           }
           for (f in draft.files) FilterChip(selected = true, onClick = { draft.files.remove(f) },
@@ -280,8 +352,11 @@ fun ChatScreen(app: BonsaiApp, chatId: Long, back: () -> Unit, openChat: (Long) 
                     "${"%,d".format(Media.MAX_MESSAGE_CHARS)} (about 90K tokens). Remove a file or shorten it.")
                 }
               } else {
-                app.engine.send(chatId, draft.text.trim(), draft.images.toList(), draft.files.toList(), draft.fineDetail)
-                draft.clear()
+                val editing = draft.editing
+                if (editing != null) {
+                  app.engine.editAndSend(chatId, editing, draft.text.trim(), draft.images.toList(), draft.files.toList(), draft.fineDetail)
+                } else app.engine.send(chatId, draft.text.trim(), draft.images.toList(), draft.files.toList(), draft.fineDetail)
+                draft.sent()
               }
             },
             modifier = Modifier.padding(start = 6.dp),
@@ -301,6 +376,15 @@ fun ChatScreen(app: BonsaiApp, chatId: Long, back: () -> Unit, openChat: (Long) 
     }) { Text("New chat with a summary") } },
     dismissButton = { TextButton(onClick = { contextFull = false }) { Text("Not now") } },
   )
+  askEdit?.let { (m, after) ->
+    AlertDialog(
+      onDismissRequest = { askEdit = null },
+      title = { Text("Edit this message?") },
+      text = { Text("Sending the edited message deletes " + (if (after == 1) "the message after it." else "the $after messages after it.")) },
+      confirmButton = { TextButton(onClick = { draft.startEditing(m); askEdit = null }) { Text("Edit") } },
+      dismissButton = { TextButton(onClick = { askEdit = null }) { Text("Cancel") } },
+    )
+  }
   details?.let { m ->
     AlertDialog(
       onDismissRequest = { details = null },
@@ -328,10 +412,10 @@ private fun detailText(m: Message, speedNote: String): String {
 }
 
 @Composable
-private fun MessageBubble(m: Message, liveTokS: Double = 0.0, onDetails: () -> Unit) {
+private fun MessageBubble(m: Message, liveTokS: Double = 0.0, onDetails: () -> Unit, editEnabled: Boolean = false, onEdit: () -> Unit = {}) {
   val c = LocalContext.current
   when (m.role) {
-    "user" -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+    "user" -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
       Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
            modifier = Modifier.padding(start = 40.dp)) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -342,8 +426,13 @@ private fun MessageBubble(m: Message, liveTokS: Double = 0.0, onDetails: () -> U
             }
           }
           for (f in m.files) Text("📄 ${f.name}", style = MaterialTheme.typography.bodySmall)
-          if (m.text.isNotEmpty()) Text(m.text)
+          if (m.text.isNotEmpty()) SelectionContainer { Text(m.text) }
         }
+      }
+      // Copy and Edit, like an answer's Copy (owner's answer 11A); Edit waits while this chat writes (14A).
+      Row {
+        if (m.text.isNotEmpty()) TextButton(onClick = { copyText(c, m.text) }) { Text("Copy") }
+        TextButton(onClick = onEdit, enabled = editEnabled) { Text("Edit") }
       }
     }
     "note" -> Markdown(m.text, Modifier.padding(horizontal = 8.dp), MaterialTheme.typography.bodySmall,

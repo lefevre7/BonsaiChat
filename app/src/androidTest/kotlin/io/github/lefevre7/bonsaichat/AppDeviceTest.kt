@@ -72,11 +72,16 @@ class AppDeviceTest {
     app.db.updateChat(id, android.content.ContentValues().apply { put("title", "Device chat") })
     app.db.stateFile(id).writeBytes(ByteArray(3_000_000))  // a 3 MB memory file
     compose.onNodeWithContentDescription("Settings").performClick()
-    compose.onNodeWithText("Device chat: 3 MB").performScrollTo().assertIsDisplayed()
-    compose.onNodeWithText("Delete chat").performScrollTo().performClick()
+    // Settings is a lazy list, and its storage numbers arrive from a background thread (0.3.1).
+    val list = compose.onNode(hasScrollToNodeAction())
+    list.performScrollToNode(hasText("Chat memory files:", substring = true))
+    compose.waitUntil(10_000) { compose.onAllNodes(hasText("Device chat: 3 MB")).fetchSemanticsNodes().isNotEmpty() }
+    list.performScrollToNode(hasText("Delete chat"))
+    compose.onNodeWithText("Device chat: 3 MB").assertIsDisplayed()
+    compose.onNodeWithText("Delete chat").performClick()
     compose.onNode(hasText("Cancel") and hasAnyAncestor(isDialog())).performClick()
     assertNotNull(app.db.chat(id))
-    compose.onNodeWithText("Delete chat").performScrollTo().performClick()
+    compose.onNodeWithText("Delete chat").performClick()
     compose.onNode(hasText("Delete") and hasAnyAncestor(isDialog())).performClick()
     assertNull(app.db.chat(id))
   }
@@ -84,7 +89,8 @@ class AppDeviceTest {
   @Test
   fun settingsShowsTheOpenSourceLicenses() {
     compose.onNodeWithContentDescription("Settings").performClick()
-    compose.onNodeWithText("Open-source licenses").performScrollTo().performClick()
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Open-source licenses"))  // Settings is a lazy list
+    compose.onNodeWithText("Open-source licenses").performClick()
     compose.onNodeWithText("llama.cpp").assertIsDisplayed()
     compose.onNodeWithTag("license:llama.cpp").performClick()
     compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Permission is hereby granted, free of charge", substring = true))

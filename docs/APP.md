@@ -1,6 +1,24 @@
-# Bonsai Chat (current version: 0.3.0, 2026-12-29)
+# Bonsai Chat (current version: 0.3.1, 2026-12-30)
 
-What the app does, how a turn works, and where it differs from `docs/PLAN.md` (owner's answers 1–37). `docs/DESIGN.md` has the design; `CHANGELOG.md` lists every version.
+What the app does, how a turn works, and where it differs from `docs/PLAN.md` (owner's answers 1–38). `docs/DESIGN.md` has the design; `CHANGELOG.md` lists every version.
+
+## 0.3.1 (2026-12-30)
+
+The owner's four requests (`docs/PLAN.md` decision 38); `CHANGELOG.md` has the details.
+- New chats' default system prompt: "You are Bonsai, a 1 bit derivative of Qwen3.5, developed by PrismML, and a helpful assistant."
+- Settings opens faster: 50 ms for the slowest frame on the emulator, down from 134–277 ms.
+- Each finished settings change says "<setting> saved".
+- Copy and Edit under each of your messages. Editing your last question needs no re-read: the chat keeps its memory from before it.
+
+**Checked:**
+- JVM: 248 tests (1 skipped), 91.4% of lines and 73.7% of branches.
+- Emulator: 8 instrumented tests; merged with the JVM tests, 91.7% of lines and 74.4% of branches.
+- Lint: no issues.
+- Emulator, by hand:
+  - the new prompt in Settings;
+  - "Speed or memory saved" at once, and "Penalty window (thinking on) saved" once, after typing;
+  - Copy and Edit under each question;
+  - editing the last question ("Add 100." to "Add 200."): no re-read, and the model still had 900 in mind ("900 + 200 = 1100").
 
 ## 0.3.0 (2026-12-29)
 
@@ -88,7 +106,7 @@ A patch release. Full list in `CHANGELOG.md`.
 - **Thinking:** off by default, with a Think switch per chat. The thinking text folds away under each answer.
 - **Chat memory:** every chat saves its memory (KV cache plus linear-attention state) to `files/chats/<id>.state` after each answer, so it reopens without re-reading. These files are never deleted automatically. Settings shows their sizes, with a Delete chat button for each (since 0.1.1; it asks first), and warns below 1 GB of free storage.
 - **Background:** answers, long reads and downloads keep running with a notification whose Stop button stops them all. A second notification appears when an answer finishes while the app is in the background.
-- **Settings:**
+- **Settings:** (a toast says each change is saved, since 0.3.1)
   - samplers (PrismML's values by default, a slider and number box each, separate sets for thinking on and off);
   - answer length limits (4,096 / 8,192 tokens);
   - system prompt;
@@ -145,8 +163,9 @@ JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ./gradle
 
 The APK is `app/build/outputs/apk/release/app-release.apk`; copy it to `build-out/serve/bonsai-chat-<version>.apk` for the phone.
 
-- 0.3.0, for the phone (debug key): sha256 `5fe9c25af9e23c4370c2068154079cb438aeea037df297183e329b7b3086ae2d`, 29,147,222 bytes.
-- 0.3.0, unsigned, for GitHub Releases (`build-out/release/`): sha256 `a952930e17f27417ade4b8fcf1d0615a59eb548288ff1125ed6ff8f5d57b758e`, 29,139,030 bytes.
+- 0.3.1, for the phone and GitHub pre-releases (debug key): sha256 `e632f87d31da3fdbfb4e215e32095d18e3edc51a3ca878e1a3a3445d6d22bd1e`, 29,215,442 bytes.
+- 0.3.0, for the phone (debug key): sha256 `5fe9c25af9e23c4370c2068154079cb438aeea037df297183e329b7b3086ae2d`, 29,147,222 bytes (in `build-out/old-apks/`).
+- 0.3.0, unsigned (`build-out/old-apks/`): sha256 `a952930e17f27417ade4b8fcf1d0615a59eb548288ff1125ed6ff8f5d57b758e`, 29,139,030 bytes.
 - 0.2.0: sha256 `3d818ae4fd743a8e074e8b279da510d5bf3ede34dd3d1b39436a41dd9a2cadf4`, 29,119,162 bytes (in `build-out/old-apks/`).
 - 0.1.1: sha256 `f79aa3435fa22119a84070415a8340c17f9d9696d31eaf80b60349eaf18503cc`, 29,084,272 bytes (in `build-out/old-apks/`; 0.1.2 is the same app).
 - 0.1.0: sha256 `924acf2cfa361d516687b04ad60d0088673c3910345c55bc1f4015f7739ccb38`, 29,070,144 bytes (moved to `build-out/old-apks/`).

@@ -1,6 +1,6 @@
 # Bonsai Chat: design
 
-Version 0.3.0, 2026-12-29. This is the design document: how the app is built and why. For the owner's decisions see `docs/PLAN.md` (answers 1–37); for what each version does see `docs/APP.md` and `CHANGELOG.md`; for measurements see `docs/RESULTS.md`.
+Version 0.3.1, 2026-12-30. This is the design document: how the app is built and why. For the owner's decisions see `docs/PLAN.md` (answers 1–38); for what each version does see `docs/APP.md` and `CHANGELOG.md`; for measurements see `docs/RESULTS.md`.
 
 ## 1. What it is
 
@@ -62,7 +62,7 @@ An Android app for chatting with PrismML's Ternary Bonsai 2 language models (2B 
 The model's "memory" of a chat is llama.cpp's state: the KV cache of the full-attention layers plus the fixed-size state of the linear-attention (Gated DeltaNet) layers. The app appends to it turn by turn instead of re-reading the whole chat:
 
 1. **Load** the chat's model and context if they aren't loaded, and its memory file `files/chats/<id>.state` if there is one. Without a memory file (deleted to save space, or a failed turn), the chat is re-read from its saved messages. The re-read leaves out the message being sent, because step 2 reads it, and questions that never got an answer (stopped, failed or too big), which the memory never kept (answer 36.6). A Stop pressed for an earlier turn is forgotten here.
-2. **Read the user turn**: `<|im_start|>user\n…<|im_end|>\n`, with the system prompt when the memory is empty. Each picture is one media marker (`<__media__>`), and attached files are quoted above the question.
+2. **Read the user turn**: `<|im_start|>user\n…<|im_end|>\n`, with the chat's system prompt when the memory is empty. New chats get the prompt in Settings; its default since 0.3.1 is "You are Bonsai, a 1 bit derivative of Qwen3.5, developed by PrismML, and a helpful assistant." Each chat keeps the prompt it started with. Each picture is one media marker (`<__media__>`), and attached files are quoted above the question.
 3. **Snapshot**: save the memory to `files/chats/<id>.snap`.
 4. **Answer prefix**: `<|im_start|>assistant\n<think>\n\n</think>\n\n` with thinking off, or `…<think>\n` with thinking on.
 5. **Write**, with PrismML's sampler settings (thinking off: temperature 0.7, top-p 0.8, top-k 20, presence penalty 1.5; on: 1.0, 0.95, 20, 1.0).
@@ -72,6 +72,13 @@ The model's "memory" of a chat is llama.cpp's state: the KV cache of the full-at
 **Stopping** (answer 36.3). Stop works while the engine reads and writes (steps 1–5), and the screen shows it only then. A Stop stays asked until the next turn starts, so one pressed between reading and writing isn't lost. Steps 6–7 can't be stopped: in 0.2.0, a Stop there left the memory without the answer.
 
 User text, file contents and answers go through `ChatFormat.clean()`: a zero-width space breaks `<|`, `|>` and the media marker, so typed text can't act as a control token or a picture slot.
+
+**Editing a question** (decision 38.11–38.14). "Edit" under a question puts it back in the composer, with its pictures and files; the composer's own draft is kept and comes back afterwards. Sending (`EngineManager.editAndSend`) deletes that question and everything after it, takes the memory back to before it, and runs a normal turn:
+- the last question: its kept memory (`<id>.prev`) becomes the chat's memory, with no re-read;
+- an earlier one: the memory file is deleted, so the turn re-reads the chat up to it (the answered questions only, as usual);
+- the first question: the memory starts empty, and a title made from the old question is made again from the new one.
+
+A dialog first says how many messages will go. Edit is off while that chat writes. The edited question's pictures that are sent again are kept; the others are deleted with it.
 
 ## 4. Context growth
 
@@ -97,6 +104,7 @@ That copy doesn't include the last token's *logits*: the model's scores for ever
 |---|---|
 | `files/models/*.gguf` | Model and image-reader files (2B: 517 MB + 365 MB; 4B: 1,275 MB + 367 MB). Downloads write `<name>.part` first. |
 | `files/chats/<id>.state` | Each chat's memory after its last answer. Never deleted automatically; Settings lists sizes and has "Delete chat". |
+| `files/chats/<id>.prev`, `<id>.prev.json` | The memory from before the chat's last question, and which question that is (with its cache cells). The previous `<id>.state`, kept by a rename when a turn saves (so it costs storage, not time). Lets editing the last question skip the re-read (decision 38.12). Deleted with the chat or its memory. |
 | `files/chats/<id>.snap` | The snapshot during a turn. One left by a turn the app was closed in is deleted at the next start (`Cleanup`). |
 | `files/images/*.jpg` | Pictures in messages and drafts, at most 1,536 pixels on the longest side. One that no message uses, over an hour old, is deleted at the next start. |
 | `cache/camera/` | Camera photos before they're imported (shared through a FileProvider); deleted once copied. |
@@ -155,7 +163,8 @@ Example: 2B, Faster, 4-bit, 8K, no pictures: 646.6 + 28.3 + 20 + 30 + 3.3 + 120 
 
 ## 7. Threads
 
-- **Main thread:** Compose screens. They read the database on version changes and call the manager, which never blocks them.
+- **Main thread:** Compose screens. They read the database on version changes and call the manager, which never blocks them. Settings and Models read storage and the phone's numbers on `Dispatchers.IO` (Android may count other apps' caches to answer, which can be slow) and show "…" until then; Settings builds only what's on screen (a lazy list). Settings writes "Settings: first frame after N ms" to logcat (tag BonsaiChat).
+- **Saved toasts:** every finished change in Settings, and the Wi-Fi address on Models, says "<setting> saved" (`SavedToast`): buttons, the switch and Reset at once, sliders when let go, text boxes 1 s after typing stops (one toast, not one per key), none while a box holds no number. Leaving the screen mid-typing shows the waiting toast at once.
 - **Engine thread:** `EngineManager` runs every turn, summary and release on one single-thread executor, so the engine is never used from two threads. Turns queue: a second chat waits ("Waiting: another chat is writing.").
 - **Downloads:** coroutines on `Dispatchers.IO`, one per file, tracked in a concurrent map.
 - **Screen updates:** the manager publishes `status`, `live` (the answer being written, at most about 12 updates a second), `busyChat`, `speedNote` and one-off `events` (notes, problems, "chat is full").
@@ -207,7 +216,7 @@ Semantic versioning (`AGENTS.md`); every change raises `versionCode` by 1:
 - **minor:** a new feature or a change people will notice;
 - **patch:** fixes, tests, docs and internal changes.
 
-Test builds go to the phone as `build-out/serve/bonsai-chat-<version>.apk`, signed with the debug key so they sideload. GitHub Releases get the `unsignedRelease` build (`assembleUnsignedRelease`): the same app with no signature, which the owner signs (decision 37).
+Test builds go to the phone as `build-out/serve/bonsai-chat-<version>.apk`, signed with the debug key so they sideload. GitHub pre-releases use that same debug-signed build, with notes in `build-out/release/` (decision 38). The `unsignedRelease` build (`assembleUnsignedRelease`) stays for a future signed release: an unsigned APK doesn't install until it's signed.
 
 ## 11. Open questions and limits
 

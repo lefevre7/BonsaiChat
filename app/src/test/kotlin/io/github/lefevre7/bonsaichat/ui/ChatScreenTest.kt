@@ -32,6 +32,15 @@ import io.mockk.verify
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertFalse
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.performTextReplacement
+import org.junit.Assert.assertNull
 
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -60,8 +69,10 @@ class ChatScreenTest {
     app.db.addMessage(Message(0, id, "assistant", "**1000**", thinking = "Add them up.", stats = TestData.stats()))
     app.db.addMessage(Message(0, id, "note", "This chat now holds up to 32K tokens."))
     show(id)
-    compose.onNodeWithText("What is 900 + 100?").assertIsDisplayed()
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("📄 sums.txt"))  // the list opens at the bottom
     compose.onNodeWithText("📄 sums.txt").assertIsDisplayed()
+    compose.onNodeWithText("What is 900 + 100?").assertExists()
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("1000"))
     compose.onNodeWithText("1000").assertIsDisplayed()
     compose.onNodeWithText("12 tokens · read 77/s · wrote 29.5/s · first token 0.6 s · 150/8K").assertIsDisplayed()
     compose.onNodeWithText("This chat now holds up to 32K tokens.").assertIsDisplayed()
@@ -245,5 +256,105 @@ class ChatScreenTest {
     compose.onNodeWithText("Summary: nothing yet").assertIsDisplayed()
     compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Continue in a new chat with a summary").assertIsNotEnabled()
+  }
+
+  // ------------------------------------------------------------------------------ 0.3.1: copy and edit your messages
+
+  private fun clipboard() = app.getSystemService(android.content.ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.toString()
+
+  private fun list() = compose.onNode(hasScrollToNodeAction())
+
+  @Test
+  fun `a question can be copied`() {
+    val id = TestData.chat(app.db, "Trip", messages = arrayOf("user" to "Plan a trip to Rome", "assistant" to "Day 1: the Colosseum"))
+    show(id)
+    list().performScrollToNode(hasText("Plan a trip to Rome"))
+    compose.onAllNodesWithText("Copy")[0].performClick()  // the question's Copy comes first
+    assertEquals("Plan a trip to Rome", clipboard())
+  }
+
+  @Test
+  fun `editing the last question puts it in the composer, with no question to ask`() {
+    val id = TestData.chat(app.db, "Trip", messages = arrayOf("user" to "Plan a trip", "assistant" to "Day 1", "user" to "And day 2?"))
+    val msgs = app.db.messages(id)
+    app.db.addMessage(Message(0, id, "assistant", "Day 2"))
+    app.db.addMessage(msgs.last().copy(id = 0, text = "And day 3?", files = listOf(TextFile("notes.txt", "museums"))))
+    show(id)
+    list().performScrollToNode(hasText("And day 3?"))
+    compose.onAllNodesWithText("Edit").onLast().performClick()
+    compose.onNodeWithText("Edit this message?").assertDoesNotExist()  // nothing comes after it
+    compose.onNodeWithText("Editing your message").assertIsDisplayed()
+    assertEquals("And day 3?", app.draft(id).text)
+    assertEquals(listOf("notes.txt"), app.draft(id).files.map { it.name })
+  }
+
+  @Test
+  fun `editing an earlier question says how many messages go, and Cancel keeps them`() {
+    val id = TestData.chat(app.db, "Trip", messages = arrayOf("user" to "Plan a trip", "assistant" to "Day 1", "user" to "And day 2?", "assistant" to "Day 2"))
+    show(id)
+    list().performScrollToNode(hasText("Plan a trip"))
+    compose.onAllNodesWithText("Edit")[0].performClick()
+    compose.onNodeWithText("Sending the edited message deletes the 3 messages after it.").assertIsDisplayed()
+    compose.onNode(hasText("Cancel") and hasAnyAncestor(isDialog())).performClick()
+    assertNull(app.draft(id).editing)
+    assertEquals(4, app.db.messages(id).size)
+    compose.onAllNodesWithText("Edit")[0].performClick()
+    compose.onNode(hasText("Edit") and hasAnyAncestor(isDialog())).performClick()
+    assertEquals("Plan a trip", app.draft(id).text)
+    assertEquals(4, app.db.messages(id).size)  // nothing goes until the edit is sent
+  }
+
+  @Test
+  fun `sending an edit replaces the question and what followed, and the model answers again`() {
+    TestData.fakeDownload(app.models, TestData.twoB)
+    val fake = FakeLlm("Day 1: the Vatican")
+    app.engine = TestData.engineManager(fake)
+    val id = TestData.chat(app.db, "Trip", messages = arrayOf("user" to "Plan a trip to Rome", "assistant" to "Day 1: the Colosseum"))
+    show(id)
+    list().performScrollToNode(hasText("Plan a trip to Rome"))
+    compose.onAllNodesWithText("Edit")[0].performClick()
+    compose.onNode(hasText("Edit") and hasAnyAncestor(isDialog())).performClick()
+    compose.onNode(hasSetTextAction()).performTextReplacement("Plan a trip to the Vatican")  // the composer
+    compose.onNodeWithContentDescription("Send").performClick()
+    compose.waitForIdle()
+    assertEquals(listOf("Plan a trip to the Vatican", "Day 1: the Vatican"), app.db.messages(id).map { it.text })
+    compose.onNodeWithText("Editing your message").assertDoesNotExist()
+  }
+
+  @Test
+  fun `cancelling an edit brings back what was being typed`() {
+    val id = TestData.chat(app.db, "Trip", messages = arrayOf("user" to "Plan a trip"))
+    app.draft(id).text = "half a new question"
+    show(id)
+    list().performScrollToNode(hasText("Plan a trip"))
+    compose.onAllNodesWithText("Edit")[0].performClick()
+    assertEquals("Plan a trip", app.draft(id).text)
+    compose.onNodeWithText("Cancel editing").performClick()
+    assertEquals("half a new question", app.draft(id).text)
+    assertNull(app.draft(id).editing)
+  }
+
+  @Test
+  fun `Edit waits while this chat writes, Copy doesn't`() {
+    val id = TestData.chat(app.db, "Trip", messages = arrayOf("user" to "Plan a trip"))
+    app.engine = busyEngine(id, stoppable = true, status = "Writing…")
+    show(id)
+    list().performScrollToNode(hasText("Plan a trip"))
+    compose.onNodeWithText("Edit").assertIsNotEnabled()
+    compose.onNodeWithText("Copy").assertIsEnabled()
+  }
+
+  @Test
+  fun `an edited question's picture taken out stays until the edit is sent`() {
+    val id = TestData.chat(app.db, "Look")
+    val pic = TestData.picture(app.cacheDir, 16, 16)
+    app.db.addMessage(Message(0, id, "user", "What is this?", images = listOf(pic.path)))
+    show(id)
+    list().performScrollToNode(hasText("What is this?"))
+    compose.onNodeWithText("Edit").performClick()
+    compose.onNodeWithContentDescription("Remove").performClick()
+    assertTrue(app.draft(id).images.isEmpty())
+    assertTrue(pic.exists())  // the question still shows it
+    compose.onNodeWithText("Cancel editing").performClick()
   }
 }

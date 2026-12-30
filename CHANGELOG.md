@@ -2,6 +2,33 @@
 
 Every change bumps the version (`AGENTS.md`): **major** when it breaks what people have or removes a feature, **minor** for a new feature or a change people will notice, **patch** for fixes, tests, docs and internal changes. `versionCode` goes up by 1 each time.
 
+## 0.3.1 (versionCode 6), 2026-12-30: patch (the owner's choice)
+
+The owner's four requests, with the answers to 17 questions (`docs/PLAN.md` decision 38).
+- **New default system prompt:** "You are Bonsai, a 1 bit derivative of Qwen3.5, developed by PrismML, and a helpful assistant."
+  - A saved prompt that's still the old default ("You are a helpful assistant.") moves to the new one; a prompt the user wrote, or left blank, stays.
+  - Existing chats keep their prompt.
+  - The summary step, and the "Continued" chats it starts from a chat on the old default, use the new one.
+- **Settings opens faster:** on the emulator, the slowest frame after the tap went from 134–277 ms (0.3.0) to 50 ms.
+  - Only the part of Settings on screen is built.
+  - The storage and phone numbers are read once per visit on a background thread ("…" until then). 0.3.0 asked Android for the free storage on the main thread at every redraw, and every key typed in the system prompt redrew.
+  - logcat (tag BonsaiChat) says how long the first frame took, to check on a phone.
+- **"Saved" toasts:** each finished change says so, naming the setting, such as "Temperature (thinking off) saved".
+  - Buttons, the switch and Reset say it at once, and sliders when let go.
+  - Text boxes say it once, 1 s after typing stops, and nothing while a box holds no number.
+  - Also the Wi-Fi computer address on the Models screen.
+- **Copy and Edit your messages:** each of your messages has Copy and Edit.
+  - Edit puts the message back in the composer. Sending replaces it and deletes the messages after it, after a dialog that says how many.
+  - The chat keeps its memory from before the last question (`<id>.prev`; a rename, so storage only), so editing the last question needs no re-read. An earlier one is re-read up to it.
+  - What you were typing comes back after the edit.
+  - Edit is off while the chat writes.
+  - Your messages' text can be selected, too.
+- **Releases:** GitHub pre-releases use the debug-signed test build. `build-out/release/RELEASE_NOTES-0.3.0.md` now describes that build, and `RELEASE_NOTES-0.3.1.md` is new.
+- **Tests:**
+  - 248 JVM tests (1 skipped, opt-in) and 8 instrumented tests;
+  - coverage: JVM 91.4% of lines (1,848 of 2,023) and 73.7% of branches (1,208 of 1,639); merged 91.7% (1,856) and 74.4% (1,220); minimums raised;
+  - new tests for the prompt change, toasts, Settings' background numbers, Copy, Edit and the kept memory.
+
 ## 0.3.0 (versionCode 5), 2026-12-29: minor
 
 The fixes from the 0.1.1 review, with the owner's 24 answers (`docs/PLAN.md` decision 36, all A), and an unsigned build for GitHub Releases (decision 37). Every bug below was seen on the emulator or found in the code; each now has a test.

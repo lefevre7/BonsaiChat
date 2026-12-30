@@ -13,7 +13,11 @@ package io.github.lefevre7.bonsaichat.engine
  * history form, so the model's memory always matches what the template would render.
  */
 object ChatFormat {
-  const val DEFAULT_SYSTEM = "You are a helpful assistant."
+  /** New chats' system prompt (owner, 2026-12-30). Settings can change it; each chat keeps its own. */
+  const val DEFAULT_SYSTEM = "You are Bonsai, a 1 bit derivative of Qwen3.5, developed by PrismML, and a helpful assistant."
+
+  /** The default before 0.3.1: a saved prompt still equal to it becomes [DEFAULT_SYSTEM]. */
+  const val OLD_DEFAULT_SYSTEM = "You are a helpful assistant."
 
   /** libmtmd's default media marker (mtmd_default_marker()): one per picture in a user turn. */
   const val MEDIA_MARKER = "<__media__>"

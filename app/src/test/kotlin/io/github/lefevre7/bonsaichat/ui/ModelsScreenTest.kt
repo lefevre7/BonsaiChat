@@ -25,6 +25,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.shadows.ShadowToast
 
 @RunWith(AndroidJUnit4::class)
 class ModelsScreenTest {
@@ -107,5 +108,15 @@ class ModelsScreenTest {
     show()
     compose.onNodeWithContentDescription("Back").performClick()
     assertEquals(1, backs)
+  }
+
+  @Test
+  fun `the Wi-Fi address says saved once typing pauses`() {
+    show()
+    compose.onNodeWithText("Address, e.g. http://192.168.1.10:8765").performScrollTo().performTextInput("http://192.168.1.5:8765")
+    assertEquals(0, ShadowToast.shownToastCount())
+    compose.mainClock.advanceTimeBy(SavedToast.TYPING_PAUSE_MS + 100)
+    assertEquals("Wi-Fi computer address saved", ShadowToast.getTextOfLatestToast())
+    assertEquals("http://192.168.1.5:8765", app.settings.state.value.wifiServer)
   }
 }

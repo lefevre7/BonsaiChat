@@ -3,6 +3,9 @@ package io.github.lefevre7.bonsaichat
 import android.content.Intent
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -46,13 +49,14 @@ class MainActivityTest {
   fun `Settings opens the open-source licenses, and Back returns`() {
     ActivityScenario.launch(MainActivity::class.java).use { scenario ->
       compose.onNodeWithContentDescription("Settings").performClick()
-      compose.onNodeWithText("Open-source licenses").performScrollTo().performClick()
+      compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Open-source licenses"))  // Settings is a lazy list
+      compose.onNodeWithText("Open-source licenses").performClick()
       compose.onNodeWithText("llama.cpp").assertIsDisplayed()
       scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-      compose.onNodeWithText("Speed or memory").assertIsDisplayed()
-      compose.onNodeWithText("Open-source licenses").performScrollTo().performClick()
+      compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Open-source licenses"))
+      compose.onNodeWithText("Open-source licenses").performClick()
       compose.onNodeWithContentDescription("Back").performClick()
-      compose.onNodeWithText("Speed or memory").assertIsDisplayed()
+      compose.onNodeWithText("Speed or memory").assertIsDisplayed()  // back on Settings, at its top
     }
   }
 

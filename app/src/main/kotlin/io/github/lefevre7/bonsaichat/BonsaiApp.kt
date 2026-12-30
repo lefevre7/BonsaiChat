@@ -29,7 +29,7 @@ class BonsaiApp : Application() {
 
   /** Forgets a chat's draft and deletes its pictures (the chat was deleted). */
   fun dropDraft(chatId: Long) {
-    drafts.remove(chatId)?.images?.forEach { it.delete() }
+    drafts.remove(chatId)?.allImages()?.forEach { it.delete() }
   }
 
   override fun onCreate() {

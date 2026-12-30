@@ -8,7 +8,7 @@ An Android app for chatting with PrismML's Ternary Bonsai 2 (2B or 4B) on the ph
 - `docs/APP.md`: what the current version does;
 - `CHANGELOG.md`: every version.
 
-**Status (2026-12-29):** Bonsai Chat 0.3.0 (versionCode 5): the fixes from the 0.1.1 review (`docs/PLAN.md` decision 36) and an unsigned build for GitHub Releases. It is checked on the Mac (engine), on the JVM, with lint, and on the 4GB_Ram emulator (instrumented tests plus the opt-in engine test). It has not been tried on the owner's phone yet.
+**Status (2026-12-30):** Bonsai Chat 0.3.1 (versionCode 6): the new default system prompt, faster Settings with "saved" toasts, and Copy and Edit for the user's messages (`docs/PLAN.md` decision 38). Before it, 0.3.0: the 0.1.1 review's fixes (decision 36). It is checked on the Mac (engine), on the JVM, with lint, and on the 4GB_Ram emulator (instrumented tests plus the opt-in engine test). It has not been tried on the owner's phone yet.
 
 ## Every change (each PR, or each commit to main)
 
@@ -59,7 +59,8 @@ Use Android Studio's Java for every Gradle command:
    The script never downloads. Set `ANDROID_NDK` if the NDK isn't in `~/Library/Android/sdk/ndk/28.2.13676358`; `README.md` says where the sources come from.
 2. **The app:**
    - Release, for the phone: `./gradlew --no-daemon --offline assembleRelease` makes `app/build/outputs/apk/release/app-release.apk`. It's signed with the debug key so it sideloads; app id `io.github.lefevre7.bonsaichat`.
-   - Unsigned release, for GitHub Releases: `./gradlew --no-daemon --offline assembleUnsignedRelease` makes `app/build/outputs/apk/unsignedRelease/app-unsignedRelease-unsigned.apk`: the same app with no signature, for the owner to sign. Copy it to `build-out/release/bonsai-chat-<version>-unsigned.apk` with its sha256. It can't be installed until it's signed, and a phone with the debug-signed build must uninstall that first (different signatures).
+   - **GitHub pre-releases** (decision 38) use the debug-signed release build: copy it to `build-out/serve/bonsai-chat-<version>.apk` as for the phone, and write `build-out/release/RELEASE_NOTES-<version>.md` with its sha256. The owner publishes.
+   - Unsigned release, kept for a future signed release: `./gradlew --no-daemon --offline assembleUnsignedRelease` makes `app/build/outputs/apk/unsignedRelease/app-unsignedRelease-unsigned.apk`: the same app with no signature, for the owner to sign. Copy it to `build-out/release/bonsai-chat-<version>-unsigned.apk` with its sha256. It can't be installed until it's signed, and a phone with the debug-signed build must uninstall that first (different signatures).
    - Debug: `./gradlew --no-daemon --offline assembleDebug` makes a separate app, `io.github.lefevre7.bonsaichat.debug` ("Bonsai Chat (debug)"), with coverage turned on. Tests use this one.
 3. **On the emulator:**
    - start it: `~/Library/Android/sdk/emulator/emulator -avd 4GB_Ram -no-window -no-audio -no-snapshot-save -gpu swiftshader_indirect` (API 36, arm64, 2 GB of memory despite its name, 6 GB of storage, about 5 GB free after the 2026-12-29 wipe). `swiftshader_indirect` draws on the CPU and leaves the Mac's GPU to the looped-Bonsai study;
@@ -133,7 +134,9 @@ Use Android Studio's Java for every Gradle command:
   - The rules come from `androidx.compose.ui.test.junit4.v2` (the older ones are deprecated). A text box whose text changes as it's typed in is found by its place (`onAllNodes(hasSetTextAction())[i]`), not by its text.
 - **Stop rules:** a Stop (`Llm.cancel`) stays until `resetCancel()`, which the manager calls as each turn's reading starts, and is ignored while the manager saves a turn (`setCancellable(false)`). `FakeLlm` follows the same rules; its `onRead` hook lets a test press Stop in the middle of a read.
 - **Device tests start empty:** `AppDeviceTest` deletes the debug app's models and chats before and after each test. Pushed models for the engine test stay in `/data/local/tmp/bonsai-chat/`.
-- **Drafts:** each chat's composer lives in `BonsaiApp.draft(id)`, not in the screen, so a turn of the phone keeps it.
+- **Drafts:** each chat's composer lives in `BonsaiApp.draft(id)`, not in the screen, so a turn of the phone keeps it. An edit (`Draft.startEditing`) keeps what the composer held before and brings it back after.
+- **Settings is a lazy list:** tests scroll with `onNode(hasScrollToNodeAction()).performScrollToNode(...)` before using an item, and wait (`waitUntil`) for the storage and phone numbers, which come from a background thread. Number boxes have test tags (`number Temperature (thinking off)`).
+- **MockK in a sandboxed shell:** if every MockK test fails with "Could not self-attach to current VM", the shell can't let the test JVM attach MockK's agent. Run Gradle outside the sandbox and with `--no-daemon` (a daemon started inside it passes the limits to its test JVMs).
 - **Device test reports:** AGP's XML report lists a JUnit assumption failure (a skipped test) as a failure, though the build passes. That's why the engine test is left out with an annotation (`@OnDeviceEngine`) instead of skipped.
 - **Broken test results:** a crashed test run can leave Gradle's binary results unreadable ("Java heap space" in `getPreviousFailedTestClasses`). Delete `app/build/test-results/testDebugUnitTest` and run again.
 - **No saved logits:** this llama.cpp keeps no logits in any saved state. `Engine::grow_context` carries the last token's logits itself, so writing can go on after growing mid-answer (0.1.0 aborted there).

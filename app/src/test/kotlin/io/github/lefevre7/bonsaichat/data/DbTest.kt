@@ -150,4 +150,35 @@ class DbTest {
     assertTrue(db.hasUserMessages(id))
     assertEquals(setOf("/a.jpg", "/b.jpg", "/c.jpg"), db.allImagePaths())
   }
+
+  @Test
+  fun `deleting from a message on removes it, what follows, and their pictures except the kept ones`() {
+    val id = TestData.chat(db)
+    val keep = File(app.cacheDir, "keep.jpg").apply { writeText("x") }
+    val drop = File(app.cacheDir, "drop.jpg").apply { writeText("x") }
+    db.addMessage(Message(0, id, "user", "First"))
+    db.addMessage(Message(0, id, "assistant", "One"))
+    val edited = db.addMessage(Message(0, id, "user", "Second", images = listOf(keep.path, drop.path)))
+    db.addMessage(Message(0, id, "assistant", "Two"))
+    assertEquals(2, db.deleteMessagesFrom(id, edited, keepImages = setOf(keep.path)))
+    assertEquals(listOf("First", "One"), db.messages(id).map { it.text })
+    assertTrue(keep.exists())
+    assertFalse(drop.exists())
+  }
+
+  @Test
+  fun `the memory kept from before the last question is recorded, counted and deleted with the chat`() {
+    val id = TestData.chat(db)
+    assertNull(db.prevMemory(id))
+    db.savePrevMemory(id, Db.PrevMemory(42, 1234))
+    assertEquals(Db.PrevMemory(42, 1234), db.prevMemory(id))
+    db.stateFile(id).writeBytes(ByteArray(10))
+    db.prevFile(id).writeBytes(ByteArray(5))
+    assertEquals(15, db.memoryBytes(id))
+    assertEquals(15, db.totalMemoryBytes())
+    db.prevInfoFile(id).writeText("not json")
+    assertNull(db.prevMemory(id))  // damaged: treated as none
+    db.deleteChat(id)
+    assertFalse(db.prevFile(id).exists() || db.prevInfoFile(id).exists())
+  }
 }

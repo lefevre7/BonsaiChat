@@ -18,8 +18,8 @@ android {
         minSdk = 31
         targetSdk = 36
         // Bump both at every change (AGENTS.md): versionCode by 1, versionName by semver.
-        versionCode = 5
-        versionName = "0.3.0"
+        versionCode = 6
+        versionName = "0.3.1"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // The on-device engine test needs the 2B on the phone and a few minutes: it runs only when asked for,
@@ -230,8 +230,9 @@ tasks.register<JacocoCoverageVerification>("jvmCoverageVerification") {
     description = "Fails if the JVM tests' line or branch coverage drops below the ratchet."
     dependsOn(jvmCoverageReport)
     // Measured 2026-12-29: 0.1.1 had 88.9% of lines (1,351 of 1,519) and 66.3% of branches (860 of 1,298);
-    // 0.2.0 has 89.4% (1,419 of 1,587) and 66.5% (889 of 1,336); 0.3.0 has 90.3% (1,625 of 1,799) and 71.6% (1,129 of 1,577).
-    minimums(::jvmCoverageData, line = "0.90", branch = "0.71")
+    // 0.2.0 has 89.4% (1,419 of 1,587) and 66.5% (889 of 1,336); 0.3.0 has 90.3% (1,625 of 1,799) and 71.6% (1,129 of 1,577);
+    // 0.3.1 has 91.4% (1,848 of 2,023) and 73.7% (1,208 of 1,639).
+    minimums(::jvmCoverageData, line = "0.91", branch = "0.73")
 }
 
 val mergedDebugCoverageReport = tasks.register<JacocoReport>("mergedDebugCoverageReport") {
@@ -245,6 +246,6 @@ tasks.register<JacocoCoverageVerification>("mergedDebugCoverageVerification") {
     dependsOn(mergedDebugCoverageReport)
     // Measured 2026-12-29 (0.1.1), without the opt-in engine test: 89.4% of lines (1,358 of 1,519),
     // 67.0% of branches (870 of 1,298); with it: 91.9% and 67.6%. 0.2.0: 89.9% (1,426 of 1,587), 67.4% (900 of 1,336).
-    // 0.3.0: 90.8% (1,633 of 1,799), 72.4% (1,141 of 1,577).
-    minimums(::mergedCoverageData, line = "0.90", branch = "0.72")
+    // 0.3.0: 90.8% (1,633 of 1,799), 72.4% (1,141 of 1,577). 0.3.1: 91.7% (1,856 of 2,023), 74.4% (1,220 of 1,639).
+    minimums(::mergedCoverageData, line = "0.91", branch = "0.74")
 }

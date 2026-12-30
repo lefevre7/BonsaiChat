@@ -27,9 +27,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -57,18 +59,22 @@ fun ModelsScreen(app: BonsaiApp, back: () -> Unit) {
   val settings by app.settings.state.collectAsState()
   var message by remember { mutableStateOf("") }
   var toDelete by remember { mutableStateOf<ModelInfo?>(null) }
+  // Free storage: Android may count other apps' caches to answer, which can be slow, so off the main thread.
+  val freeMb by produceState<Long?>(null, version) { value = withContext(Dispatchers.IO) { MemoryInfo.freeStorageMb(c) } }
+  val saved = rememberSavedToast()
+  DisposableEffect(Unit) { onDispose { saved.flush() } }
   val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
     if (uri != null) scope.launch {
       message = "Importing…"
       message = withContext(Dispatchers.IO) { app.models.import(uri) }
     }
   }
-  fun start(m: ModelInfo, source: String) {
+  fun start(m: ModelInfo, source: String) = scope.launch {
     val need = (m.model.bytes + if (settings.imageReader) m.reader.bytes else 0) / 1_000_000 + 200
-    val free = MemoryInfo.freeStorageMb(c)
+    val free = withContext(Dispatchers.IO) { MemoryInfo.freeStorageMb(c) }
     if (free < need) {
       message = "Not enough storage for ${m.title}: needs about $need MB, $free MB free."
-      return
+      return@launch
     }
     app.models.download(m, settings.imageReader, source,
                         onStart = { ChatService.start(app, "Downloading ${m.title}") },
@@ -82,7 +88,7 @@ fun ModelsScreen(app: BonsaiApp, back: () -> Unit) {
     Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
            verticalArrangement = Arrangement.spacedBy(12.dp)) {
       Text("PrismML's Ternary Bonsai 2, as published (pinned versions, each file checked by sha256). " +
-           "Free storage: ${MemoryInfo.freeStorageMb(c)} MB.", style = MaterialTheme.typography.bodySmall)
+           "Free storage: ${freeMb?.let { "$it MB" } ?: "…"}.", style = MaterialTheme.typography.bodySmall)
       if (message.isNotEmpty()) Text(message, color = MaterialTheme.colorScheme.primary)
       for (m in Catalog.models) {
         val key = version  // recompose when files change
@@ -109,7 +115,11 @@ fun ModelsScreen(app: BonsaiApp, back: () -> Unit) {
            style = MaterialTheme.typography.bodySmall)
       Text("Computer on Wi-Fi (optional)", style = MaterialTheme.typography.titleSmall)
       var server by remember { mutableStateOf(settings.wifiServer) }
-      OutlinedTextField(value = server, onValueChange = { server = it; app.settings.update { s -> s.copy(wifiServer = it.trim()) } },
+      OutlinedTextField(value = server, onValueChange = {
+                          server = it
+                          app.settings.update { s -> s.copy(wifiServer = it.trim()) }
+                          saved.afterTyping("Wi-Fi computer address")  // owner's answer 10A
+                        },
                         label = { Text("Address, e.g. http://192.168.1.10:8765") }, singleLine = true, modifier = Modifier.fillMaxWidth())
     }
   }

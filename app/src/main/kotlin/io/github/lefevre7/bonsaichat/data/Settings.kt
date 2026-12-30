@@ -55,12 +55,24 @@ class SettingsStore(context: Context) {
     penaltyLastN = prefs.getInt("${prefix}last_n", d.penaltyLastN),
   )
 
+  /**
+   * The saved system prompt. One still equal to the old default ("You are a helpful assistant.",
+   * saved by any settings change before 0.3.1) becomes the new default; a prompt someone wrote,
+   * blank included, stays (owner's answer 2A, 2026-12-30).
+   */
+  private fun systemPrompt(): String {
+    val saved = prefs.getString("system_prompt", ChatFormat.DEFAULT_SYSTEM)!!
+    if (saved != ChatFormat.OLD_DEFAULT_SYSTEM) return saved
+    prefs.edit { putString("system_prompt", ChatFormat.DEFAULT_SYSTEM) }
+    return ChatFormat.DEFAULT_SYSTEM
+  }
+
   private fun read() = AppSettings(
     speedMode = runCatching { SpeedMode.valueOf(prefs.getString("speed_mode", "AUTO")!!) }.getOrDefault(SpeedMode.AUTO),
     kv = runCatching { KvChoice.valueOf(prefs.getString("kv", "Q4")!!) }.getOrDefault(KvChoice.Q4),
     imageReader = prefs.getBoolean("image_reader", true),
     imageTokens = prefs.getInt("image_tokens", 512),
-    systemPrompt = prefs.getString("system_prompt", ChatFormat.DEFAULT_SYSTEM)!!,
+    systemPrompt = systemPrompt(),
     plain = sampler("plain_", SamplerSettings.PRISM_PLAIN),
     thinking = sampler("think_", SamplerSettings.PRISM_THINKING),
     maxAnswerTokens = prefs.getInt("max_answer", 4096),

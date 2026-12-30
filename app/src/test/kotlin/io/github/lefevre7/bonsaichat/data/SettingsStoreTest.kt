@@ -54,4 +54,19 @@ class SettingsStoreTest {
     assertEquals(SpeedMode.AUTO, s.speedMode)
     assertEquals(KvChoice.Q4, s.kv)
   }
+
+  @Test
+  fun `the new default system prompt, and the old saved default moving to it`() {
+    // 0.3.1 (owner's answers 1A, 2A): the old default saved by any earlier settings change becomes the new one.
+    assertEquals(ChatFormat.DEFAULT_SYSTEM, SettingsStore(app).state.value.systemPrompt)
+    assertEquals("You are Bonsai, a 1 bit derivative of Qwen3.5, developed by PrismML, and a helpful assistant.", ChatFormat.DEFAULT_SYSTEM)
+    val prefs = app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+    prefs.edit().putString("system_prompt", ChatFormat.OLD_DEFAULT_SYSTEM).commit()
+    assertEquals(ChatFormat.DEFAULT_SYSTEM, SettingsStore(app).state.value.systemPrompt)
+    assertEquals(ChatFormat.DEFAULT_SYSTEM, prefs.getString("system_prompt", null))  // written back once
+    prefs.edit().putString("system_prompt", "Answer in French.").commit()
+    assertEquals("Answer in French.", SettingsStore(app).state.value.systemPrompt)  // one the user wrote stays
+    prefs.edit().putString("system_prompt", "").commit()
+    assertEquals("", SettingsStore(app).state.value.systemPrompt)  // so does none at all
+  }
 }

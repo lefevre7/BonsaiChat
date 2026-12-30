@@ -64,6 +64,31 @@ class Db(private val c: Context) : SQLiteOpenHelper(c, "chats.db", null, 1) {
   fun stateFile(chatId: Long) = File(chatsDir(), "$chatId.state")
   fun snapFile(chatId: Long) = File(chatsDir(), "$chatId.snap")
 
+  /**
+   * The chat's memory from before its last question (owner's answer 12B, 2026-12-30): the previous
+   * memory file, kept when a turn saves a new one, so editing the last question needs no re-read.
+   * [prevInfoFile] says which question it comes before, and the cache cells it holds.
+   */
+  fun prevFile(chatId: Long) = File(chatsDir(), "$chatId.prev")
+  fun prevInfoFile(chatId: Long) = File(chatsDir(), "$chatId.prev.json")
+
+  /** Which question [prevFile] is the memory before, and its cache cells (0: the memory was empty, no file). */
+  data class PrevMemory(val messageId: Long, val nPast: Int)
+
+  fun prevMemory(chatId: Long): PrevMemory? = runCatching {
+    JSONObject(prevInfoFile(chatId).readText()).let { PrevMemory(it.getLong("message"), it.getInt("n_past")) }
+  }.getOrNull()
+
+  fun savePrevMemory(chatId: Long, p: PrevMemory) {
+    prevInfoFile(chatId).writeText(JSONObject().put("message", p.messageId).put("n_past", p.nPast).toString())
+  }
+
+  /** Forgets the memory from before the last question. */
+  fun deletePrevMemory(chatId: Long) {
+    prevFile(chatId).delete()
+    prevInfoFile(chatId).delete()
+  }
+
   private fun bump() {
     _version.update { it + 1 }  // writes come from the screen and the engine thread
   }
@@ -117,12 +142,29 @@ class Db(private val c: Context) : SQLiteOpenHelper(c, "chats.db", null, 1) {
     writableDatabase.delete("chats", "id = ?", arrayOf(id.toString()))
     stateFile(id).delete()
     snapFile(id).delete()
+    deletePrevMemory(id)
     bump()
+  }
+
+  /**
+   * Deletes a message and every message after it (editing a question, owner's answer 12). Their
+   * pictures go too, except [keepImages]: the edited question's pictures that are sent again.
+   * Returns how many messages went.
+   */
+  fun deleteMessagesFrom(chatId: Long, messageId: Long, keepImages: Set<String> = emptySet()): Int {
+    val args = arrayOf(chatId.toString(), messageId.toString())
+    readableDatabase.rawQuery("SELECT images FROM messages WHERE chat_id = ? AND id >= ?", args).use { cur ->
+      while (cur.moveToNext()) strings(cur.getString(0)).filter { it !in keepImages }.forEach { File(it).delete() }
+    }
+    val n = writableDatabase.delete("messages", "chat_id = ? AND id >= ?", args)
+    updateChat(chatId, ContentValues())
+    return n
   }
 
   /** Deletes only the chat's model memory; the text stays, and the chat is re-read when opened. */
   fun deleteMemory(id: Long) {
     stateFile(id).delete()
+    deletePrevMemory(id)
     updateChat(id, ContentValues().apply { put("n_past", 0) })
   }
 
@@ -174,8 +216,10 @@ class Db(private val c: Context) : SQLiteOpenHelper(c, "chats.db", null, 1) {
     buildSet { while (cur.moveToNext()) addAll(strings(cur.getString(0))) }
   }
 
-  fun memoryBytes(chatId: Long): Long = stateFile(chatId).length()
-  fun totalMemoryBytes(): Long = chatsDir().listFiles()?.filter { it.name.endsWith(".state") }?.sumOf { it.length() } ?: 0L
+  /** A chat's memory files: its memory, and the one from before its last question. */
+  fun memoryBytes(chatId: Long): Long = stateFile(chatId).length() + prevFile(chatId).length()
+  fun totalMemoryBytes(): Long =
+    chatsDir().listFiles()?.filter { it.name.endsWith(".state") || it.name.endsWith(".prev") }?.sumOf { it.length() } ?: 0L
 
   companion object {
     /** Longest text or file list read back from a row, in UTF-8 bytes (how Android holds it); see [messages]. */

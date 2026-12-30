@@ -315,10 +315,9 @@ class EngineManager(
     val s = settings.state.value
     val firstMessage = !db.hasUserMessages(chatId)
     val messageId = db.addMessage(Message(0, chatId, "user", text, images = imageFiles.map { it.path }, files = files))
-    if (firstMessage && chat.title.isBlank()) {
-      db.updateChat(chatId, ContentValues().apply { put("title", text.ifBlank { files.firstOrNull()?.name ?: "Picture" }.take(60)) })
-    }
+    if (firstMessage && chat.title.isBlank()) db.updateChat(chatId, ContentValues().apply { put("title", autoTitle(text, files)) })
     val e = ensureChat(chat, s, messageId)
+    val tokensBefore = e.nTokens  // the memory before this question: kept for editing it (12B)
     val useImages = imageFiles.isNotEmpty() && s.imageReader
     val images = if (useImages) imageFiles.mapNotNull { Media.rgb(it) } else emptyList()
     val imageTokens = if (fineDetail) 1024 else s.imageTokens
@@ -415,6 +414,7 @@ class EngineManager(
     // History form: restore the snapshot, append the plain answer, save the chat's memory.
     savingPhase(e)
     _status.value = "Saving the chat…"
+    keepPrevMemory(chatId, messageId, tokensBefore)
     val saved = e.loadState(snap.path) && run { e.nTokens = tokensAtSnap; true } &&
       e.evalText(ChatFormat.historyTurn(answer)) && e.saveState(db.stateFile(chatId).path)
     val saveError = if (saved) "" else e.error
@@ -440,6 +440,62 @@ class EngineManager(
     if (writeError.isNotEmpty()) db.addMessage(Message(0, chatId, "note", "The answer stopped early: $writeError"))
     if (!saved) db.addMessage(Message(0, chatId, "note", "Couldn't save the chat's memory ($saveError); it will be re-read next time."))
     if (!isAppVisible()) onAnswerReady(db.chat(chatId)?.title ?: "")
+  }
+
+  /**
+   * The chat's memory file becomes the memory from before [messageId], just before the turn saves
+   * a new one (owner's answer 12B): editing the last question then needs no re-read. It costs
+   * storage, not time (a rename). With no memory file and an empty memory, the memory before the
+   * question was empty, and that's recorded without a file.
+   */
+  private fun keepPrevMemory(chatId: Long, messageId: Long, nPast: Int) {
+    val state = db.stateFile(chatId)
+    when {
+      state.exists() -> {
+        db.prevFile(chatId).delete()
+        state.renameTo(db.prevFile(chatId))
+        db.savePrevMemory(chatId, Db.PrevMemory(messageId, nPast))
+      }
+      nPast == 0 -> {
+        db.prevFile(chatId).delete()
+        db.savePrevMemory(chatId, Db.PrevMemory(messageId, 0))
+      }
+      else -> db.deletePrevMemory(chatId)
+    }
+  }
+
+  /**
+   * Sends an edited question in place of [editId] (owner's answers 12B–14A): it and every
+   * message after it are deleted, and the model answers again. The memory goes back to before
+   * that question: at once when it's the last question (the kept memory), otherwise by
+   * re-reading the chat up to it. A question that's gone by now is simply sent.
+   */
+  fun editAndSend(chatId: Long, editId: Long, text: String, imageFiles: List<File>, files: List<TextFile>, fineDetail: Boolean) =
+    submit("Writing an answer", chatId) {
+      rollBackTo(chatId, editId, imageFiles)
+      turn(chatId, text, imageFiles, files, fineDetail)
+    }
+
+  private fun rollBackTo(chatId: Long, editId: Long, keep: List<File>) {
+    val chat = db.chat(chatId) ?: return
+    val msgs = db.messages(chatId)
+    val edited = msgs.firstOrNull { it.id == editId && it.role == "user" } ?: return
+    val prev = db.prevMemory(chatId)
+    val state = db.stateFile(chatId)
+    state.delete()
+    val nPast = if (prev != null && prev.messageId == editId && (prev.nPast == 0 || db.prevFile(chatId).exists())) {
+      if (prev.nPast > 0) db.prevFile(chatId).renameTo(state)
+      prev.nPast
+    } else 0  // no memory file: the next step re-reads the chat up to the edited question
+    db.deletePrevMemory(chatId)
+    loadedChat = -1L
+    val wasFirst = msgs.firstOrNull { it.role == "user" }?.id == editId
+    db.deleteMessagesFrom(chatId, editId, keep.map { it.path }.toSet())
+    db.updateChat(chatId, ContentValues().apply {
+      put("n_past", nPast)
+      // A title made from the edited first question is made again from the new one.
+      if (wasFirst && chat.title == autoTitle(edited.text, edited.files)) put("title", "")
+    })
   }
 
   /**
@@ -492,8 +548,9 @@ class EngineManager(
     if (e.stats().cancelled) throw StoppedException("Summary stopped; no new chat was made.")
     val summary = ChatFormat.split(out.toString(), false).second
     if (summary.isBlank()) error("the summary came out empty: ${e.error}")
-    val system = (chat.system.ifBlank { ChatFormat.DEFAULT_SYSTEM }) +
-      "\n\nSummary of the user's earlier conversation with you:\n" + summary
+    // A chat on the old default (or none) continues with the new one (owner's answer 4A, 2026-12-30).
+    val base = if (chat.system.isBlank() || chat.system == ChatFormat.OLD_DEFAULT_SYSTEM) ChatFormat.DEFAULT_SYSTEM else chat.system
+    val system = base + "\n\nSummary of the user's earlier conversation with you:\n" + summary
     val newId = db.newChat(chat.modelId, KvChoice.of(chat.kvK, chat.kvV), system)
     db.updateChat(newId, ContentValues().apply { put("title", "Continued: " + chat.title.take(48)) })
     db.addMessage(Message(0, newId, "note", "Started from a summary of \"${chat.title}\":\n\n$summary"))
@@ -543,6 +600,9 @@ class EngineManager(
 
     /** How much of a chat a summary reads, in tokens: room for the prompt and a 600-token summary in 8K. */
     const val SUMMARY_TOKENS = 6000
+
+    /** A chat's title from its first question: the text, or the first file's name, or "Picture". */
+    fun autoTitle(text: String, files: List<TextFile>): String = text.ifBlank { files.firstOrNull()?.name ?: "Picture" }.take(60)
 
     /** What a past answer looks like in the model's memory. */
     fun historyText(m: Message): String =
