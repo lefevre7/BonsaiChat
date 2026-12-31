@@ -87,15 +87,16 @@ class ChatListScreenTest {
   }
 
   @Test
-  fun `a new chat starts with the model and cache picked`() {
+  fun `with two models, a new chat asks only for the model, and the cache comes from Settings`() {
+    // 0.4.0 (owner's answer 10A): the KV cache choice left the New chat dialog; Settings sets it.
     TestData.fakeDownload(app.models, TestData.twoB)
     TestData.fakeDownload(app.models, TestData.fourB)
-    app.settings.update { it.copy(lastModel = "2b") }
+    app.settings.update { it.copy(lastModel = "2b", kv = KvChoice.Q8K_Q4V) }
     show()
     compose.onNodeWithText("New chat", useUnmergedTree = true).performClick()  // the button keeps its label unmerged
+    compose.onNodeWithText("8-bit keys, 4-bit values").assertDoesNotExist()
+    compose.onNodeWithText("4-bit").assertDoesNotExist()
     compose.onNodeWithText("Bonsai 2 4B").performClick()
-    compose.onNodeWithText("8-bit keys, 4-bit values").performScrollTo().performClick()
-    compose.onNodeWithText("closer to full precision, 44% more memory").performScrollTo().assertIsDisplayed()
     compose.onNodeWithText("Start").performClick()
     val chat = app.db.chats().single()
     assertEquals("4b", chat.modelId)
@@ -105,8 +106,23 @@ class ChatListScreenTest {
   }
 
   @Test
+  fun `with one model, New chat starts the chat at once`() {
+    TestData.fakeDownload(app.models, TestData.fourB)
+    app.settings.update { it.copy(systemPrompt = "Be brief.") }
+    show()
+    compose.onNodeWithText("New chat", useUnmergedTree = true).performClick()
+    compose.onNodeWithText("Start").assertDoesNotExist()  // no dialog
+    val chat = app.db.chats().single()
+    assertEquals("4b" to "Be brief.", chat.modelId to chat.system)
+    assertEquals(KvChoice.Q4, KvChoice.of(chat.kvK, chat.kvV))
+    assertEquals("4b", app.settings.state.value.lastModel)
+    assertEquals(listOf("chat ${chat.id}"), opened)
+  }
+
+  @Test
   fun `the new chat dialog can be closed`() {
     TestData.fakeDownload(app.models, TestData.twoB)
+    TestData.fakeDownload(app.models, TestData.fourB)
     show()
     compose.onNodeWithText("New chat", useUnmergedTree = true).performClick()  // the button keeps its label unmerged
     compose.onNodeWithText("Cancel").performClick()

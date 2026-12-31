@@ -15,6 +15,10 @@ class BonsaiApp : Application() {
   lateinit var models: ModelStore
   lateinit var engine: EngineManager
 
+  /** The startup cleanup of leftover files (tests wait for it before making files of their own). */
+  lateinit var startupCleanup: Thread
+    private set
+
   /** True while a screen of the app is on top (MainActivity onStart/onStop). */
   @Volatile var visible = false
 
@@ -45,7 +49,7 @@ class BonsaiApp : Application() {
       onAnswerReady = { title -> ChatService.answerReady(this, title) },
     )
     // Leftovers of a turn or a composer the app was closed in the middle of (nothing runs yet).
-    Thread({ runCatching { Cleanup.leftovers(db, filesDir, cacheDir) } }, "bonsai-cleanup").start()
+    startupCleanup = Thread({ runCatching { Cleanup.leftovers(db, filesDir, cacheDir) } }, "bonsai-cleanup").apply { start() }
   }
 
   companion object {

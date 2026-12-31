@@ -41,6 +41,12 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.performTextReplacement
 import org.junit.Assert.assertNull
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import io.github.lefevre7.bonsaichat.data.Db
 
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -150,11 +156,11 @@ class ChatScreenTest {
   fun `the menu deletes the memory file but keeps the chat`() {
     app.engine = TestData.engineManager(FakeLlm())
     val id = TestData.chat(app.db, "Trip", messages = arrayOf("user" to "Hi"))
-    app.db.stateFile(id).writeText("memory")
+    app.db.memory.state(id).writeText("memory")
     show(id)
     compose.onNodeWithContentDescription("More").performClick()
     compose.onNodeWithText("Delete this chat's memory file (keeps the text)").performClick()
-    assertTrue(!app.db.stateFile(id).exists())
+    assertTrue(!app.db.memory.state(id).exists())
     compose.onNodeWithText("Hi").assertIsDisplayed()
   }
 
@@ -179,8 +185,10 @@ class ChatScreenTest {
   }
 
   /** An engine busy with [id]: [stoppable] while it reads or writes, not while it loads or saves. */
-  private fun busyEngine(id: Long, stoppable: Boolean, status: String, live: LiveAnswer? = null) = mockk<EngineManager>(relaxed = true) {
+  private fun busyEngine(id: Long, stoppable: Boolean, status: String, live: LiveAnswer? = null,
+                         pending: MutableStateFlow<Set<Long>> = MutableStateFlow(setOf(id))) = mockk<EngineManager>(relaxed = true) {
     every { busyChat } returns MutableStateFlow(id)
+    every { pendingChats } returns pending
     every { this@mockk.stoppable } returns MutableStateFlow(stoppable)
     every { this@mockk.status } returns MutableStateFlow(status)
     every { this@mockk.live } returns MutableStateFlow(live)
@@ -356,5 +364,218 @@ class ChatScreenTest {
     assertTrue(app.draft(id).images.isEmpty())
     assertTrue(pic.exists())  // the question still shows it
     compose.onNodeWithText("Cancel editing").performClick()
+  }
+
+  // ------------------------------------------------------------------------------ 0.4.0: following the answer (answer 9A)
+
+  private fun longChat(): Long {
+    val id = TestData.chat(app.db, "Long")
+    for (i in 1..8) {
+      app.db.addMessage(Message(0, id, "user", "Question $i"))
+      app.db.addMessage(Message(0, id, "assistant", (1..40).joinToString("\n") { "Answer $i line $it" }))
+    }
+    return id
+  }
+
+  @Test
+  fun `a chat opens at its very bottom, even with a long last answer`() {
+    show(longChat())
+    compose.waitForIdle()
+    compose.onNodeWithText("Answer 8 line 40", substring = true).assertIsDisplayed()
+    compose.onNodeWithContentDescription("Scroll to the bottom").assertDoesNotExist()
+  }
+
+  @Test
+  fun `a taller composer keeps the chat at its bottom`() {
+    // The 0.4.0 live test: starting an edit (or the keyboard) made the list shorter, and the end of the last answer slipped under the composer.
+    val id = longChat()
+    show(id)
+    compose.waitForIdle()
+    compose.runOnIdle { app.draft(id).text = (1..6).joinToString("\n") { "Line $it" } }  // the composer grows to 6 lines
+    compose.waitForIdle()
+    compose.onNodeWithText("Answer 8 line 40", substring = true).assertIsDisplayed()
+    compose.onNodeWithContentDescription("Scroll to the bottom").assertDoesNotExist()
+  }
+
+  @Test
+  fun `an answer being written is followed to its end while the list is at the bottom`() {
+    val id = longChat()
+    val live = MutableStateFlow<LiveAnswer?>(null)
+    app.engine = busyEngine(id, stoppable = true, status = "Writing…").also { every { it.live } returns live }
+    show(id)
+    compose.waitForIdle()
+    live.value = LiveAnswer(id, "", (1..60).joinToString("\n") { "Live line $it" }, 60, 20.0)
+    compose.waitForIdle()
+    compose.onNodeWithText("Live line 60", substring = true).assertIsDisplayed()
+  }
+
+  @Test
+  fun `scrolling up stops the following, and the button goes back down`() {
+    // 0.3.1 jumped to the top of the last message ~12 times a second, so a long answer couldn't be scrolled.
+    val id = longChat()
+    val live = MutableStateFlow<LiveAnswer?>(null)
+    app.engine = busyEngine(id, stoppable = true, status = "Writing…").also { every { it.live } returns live }
+    show(id)
+    compose.waitForIdle()
+    list().performTouchInput { swipeDown(startY = top + 50f, endY = bottom - 50f) }
+    compose.waitForIdle()
+    val button = compose.onNodeWithContentDescription("Scroll to the bottom")
+    button.assertIsDisplayed()
+    live.value = LiveAnswer(id, "", (1..60).joinToString("\n") { "Live line $it" }, 60, 20.0)
+    compose.waitForIdle()
+    compose.onNodeWithText("Live line 60", substring = true).assertIsNotDisplayed()  // not pulled down while reading above
+    button.performClick()
+    compose.waitForIdle()
+    compose.onNodeWithText("Live line 60", substring = true).assertIsDisplayed()
+    compose.onNodeWithContentDescription("Scroll to the bottom").assertDoesNotExist()
+  }
+
+  @Test
+  fun `a scroll that ends back at the bottom follows again`() {
+    val id = longChat()
+    val live = MutableStateFlow<LiveAnswer?>(null)
+    app.engine = busyEngine(id, stoppable = true, status = "Writing…").also { every { it.live } returns live }
+    show(id)
+    compose.waitForIdle()
+    list().performTouchInput { swipeDown(startY = top + 50f, endY = bottom - 50f) }
+    compose.waitForIdle()
+    compose.onNodeWithContentDescription("Scroll to the bottom").assertIsDisplayed()
+    repeat(3) {  // back down by hand, past the end
+      list().performTouchInput { swipeUp(startY = bottom - 50f, endY = top + 50f) }
+      compose.waitForIdle()
+    }
+    compose.onNodeWithContentDescription("Scroll to the bottom").assertDoesNotExist()
+    live.value = LiveAnswer(id, "", (1..60).joinToString("\n") { "Live line $it" }, 60, 20.0)
+    compose.waitForIdle()
+    compose.onNodeWithText("Live line 60", substring = true).assertIsDisplayed()
+  }
+
+  @Test
+  fun `sending goes back to the bottom and follows the answer`() {
+    // Owner, 2026-12-30: jump down on send, even when scrolled up to read.
+    TestData.fakeDownload(app.models, TestData.twoB)
+    app.engine = TestData.engineManager(FakeLlm((1..40).joinToString("\n") { "New line $it" }))
+    val id = longChat()
+    show(id)
+    compose.waitForIdle()
+    list().performTouchInput { swipeDown(startY = top + 50f, endY = bottom - 50f) }
+    compose.waitForIdle()
+    compose.onNodeWithContentDescription("Scroll to the bottom").assertIsDisplayed()
+    compose.onNodeWithText("Message").performTextInput("One more")
+    compose.onNodeWithContentDescription("Send").performClick()
+    compose.waitForIdle()
+    compose.onNodeWithText("New line 40", substring = true).assertIsDisplayed()
+    compose.onNodeWithContentDescription("Scroll to the bottom").assertDoesNotExist()
+  }
+
+  @Test
+  fun `scrolled up stays scrolled up when the phone turns`() {
+    val id = longChat()
+    val live = MutableStateFlow<LiveAnswer?>(null)
+    app.engine = busyEngine(id, stoppable = true, status = "Writing…").also { every { it.live } returns live }
+    val restore = StateRestorationTester(compose)
+    restore.setContent { ChatScreen(app, id, back = {}, openChat = {}) }
+    compose.waitForIdle()
+    list().performTouchInput { swipeDown(startY = top + 50f, endY = bottom - 50f) }
+    compose.waitForIdle()
+    restore.emulateSavedInstanceStateRestore()  // what turning the phone does to the screen's state
+    compose.waitForIdle()
+    live.value = LiveAnswer(id, "", (1..60).joinToString("\n") { "Live line $it" }, 60, 20.0)
+    compose.waitForIdle()
+    compose.onNodeWithText("Live line 60", substring = true).assertIsNotDisplayed()
+    compose.onNodeWithContentDescription("Scroll to the bottom").assertIsDisplayed()
+  }
+
+  @Test
+  fun `another chat's answer doesn't show here, and an empty chat still explains what to do`() {
+    val id = TestData.chat(app.db)
+    val other = TestData.chat(app.db, "Other")
+    app.engine = busyEngine(other, stoppable = true, status = "Writing…", live = LiveAnswer(other, "", "Rome has seven hills.", 5, 20.0),
+                            pending = MutableStateFlow(setOf(other)))
+    show(id)
+    compose.onNodeWithText("Ask anything, or attach pictures or files with +", substring = true).assertIsDisplayed()
+    compose.onNodeWithText("Rome has seven hills.").assertDoesNotExist()
+    compose.onNodeWithText("Another chat is writing; a question sent here waits for it.").assertIsDisplayed()  // nothing waits here
+    compose.onNodeWithText("Waiting: another chat is writing.").assertDoesNotExist()
+  }
+
+  @Test
+  fun `Edit waits while a question of this chat waits in line`() {
+    // An edit sent behind it would delete that question without counting it (review 1, 0.4.0).
+    val id = TestData.chat(app.db, "Trip", messages = arrayOf("user" to "Plan a trip", "assistant" to "Day 1"))
+    val other = TestData.chat(app.db, "Other")
+    app.engine = busyEngine(other, stoppable = true, status = "Writing…", pending = MutableStateFlow(setOf(other, id)))
+    show(id)
+    list().performScrollToNode(hasText("Plan a trip"))
+    compose.onNodeWithText("Edit").assertIsNotEnabled()
+    compose.onNodeWithText("Waiting: another chat is writing.").assertIsDisplayed()  // a question here waits
+  }
+
+  @Test
+  fun `the edit question can't be confirmed once a question of this chat is waiting`() {
+    val id = TestData.chat(app.db, "Trip", messages = arrayOf("user" to "Plan a trip", "assistant" to "Day 1"))
+    val pending = MutableStateFlow<Set<Long>>(emptySet())
+    app.engine = busyEngine(-1, stoppable = false, status = "", pending = pending)
+    show(id)
+    list().performScrollToNode(hasText("Plan a trip"))
+    compose.onAllNodesWithText("Edit")[0].performClick()
+    pending.value = setOf(id)  // a question sent from the composer behind the dialog, say
+    compose.waitForIdle()
+    compose.onNodeWithText("Wait until this chat's answer is done", substring = true).assertIsDisplayed()
+    compose.onNode(hasText("Edit") and hasAnyAncestor(isDialog())).assertIsNotEnabled()
+  }
+
+  // ------------------------------------------------------------------------------ drafts while editing (12B)
+
+  @Test
+  fun `switching to another question drops pictures added to the last edit, not the questions' own`() {
+    val own1 = TestData.picture(app.cacheDir, 16, 16, name = "own1.png")
+    val own2 = TestData.picture(app.cacheDir, 16, 16, name = "own2.png")
+    val added = TestData.picture(app.cacheDir, 16, 16, name = "added.png")
+    val d = Draft()
+    d.startEditing(Message(1, 1, "user", "First", images = listOf(own1.path)))
+    d.images += added
+    d.startEditing(Message(3, 1, "user", "Second", images = listOf(own2.path)))
+    assertFalse(added.exists())
+    assertTrue(own1.exists() && own2.exists())
+    assertEquals(listOf(own2), d.images.toList())
+    assertEquals("Second", d.text)
+  }
+
+  @Test
+  fun `cancelling an edit deletes pictures added to it and brings back the earlier draft's`() {
+    val earlier = TestData.picture(app.cacheDir, 16, 16, name = "earlier.png")
+    val own = TestData.picture(app.cacheDir, 16, 16, name = "own.png")
+    val added = TestData.picture(app.cacheDir, 16, 16, name = "added.png")
+    val d = Draft()
+    d.images += earlier
+    d.startEditing(Message(1, 1, "user", "Look", images = listOf(own.path)))
+    d.images += added
+    d.cancelEditing()
+    assertFalse(added.exists())
+    assertTrue(own.exists() && earlier.exists())
+    assertEquals(listOf(earlier), d.images.toList())
+    assertNull(d.editing)
+  }
+
+  @Test
+  fun `deleting a chat mid-edit deletes the earlier draft's pictures too`() {
+    val id = TestData.chat(app.db)
+    val earlier = TestData.picture(app.cacheDir, 16, 16, name = "earlier.png")
+    val added = TestData.picture(app.cacheDir, 16, 16, name = "added.png")
+    val d = app.draft(id)
+    d.images += earlier
+    d.startEditing(Message(1, id, "user", "Look"))
+    d.images += added
+    app.dropDraft(id)
+    assertFalse(earlier.exists() || added.exists())
+  }
+
+  @Test
+  fun `editing a question too big to load gives an empty composer, not the placeholder`() {
+    val d = Draft()
+    d.startEditing(Message(1, 1, "user", Db.TOO_BIG, files = listOf(TextFile("attachment", "", Db.TOO_BIG), TextFile("a.txt", "kept"))))
+    assertEquals("", d.text)
+    assertEquals(listOf("a.txt"), d.files.map { it.name })
   }
 }

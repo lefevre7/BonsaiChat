@@ -111,6 +111,10 @@ int main(int argc, char** argv) {
   check(t2.answer.find("1000") != std::string::npos || t2.answer.find("1,000") != std::string::npos, "turn 2 remembers turn 1: 1000");
 
   int past = e.n_past();
+  // Saved at 8K, loaded later into 32K: the app's copy kept for editing the last question (0.3.1)
+  // can come from before the chat grew.
+  const std::string small = work + "/chat-8k.state";
+  check(e.save_state(small), "save the 8K chat memory");
   check(e.grow_context(32768) && e.n_ctx() == 32768 && e.n_past() == past, "grow 8K -> 32K keeps the chat memory");
   Turn t3 = ask(e, work, false, "What multiplication did I ask you about first? Answer briefly.", false);
   check(t3.answer.find("36") != std::string::npos && t3.answer.find("25") != std::string::npos, "turn 3 after growing: recalls 36 x 25");
@@ -122,6 +126,12 @@ int main(int argc, char** argv) {
   check(e.load_state(saved) && e.n_past() == past2, "load chat memory (n_past " + std::to_string(e.n_past()) + ")");
   Turn t4 = ask(e, work, false, "And what was the result after adding 100? Number only.", false);
   check(t4.answer.find("1000") != std::string::npos || t4.answer.find("1,000") != std::string::npos, "turn 4 after reload: 1000");
+
+  check(e.new_context(32768, "q4_0", "q4_0") && e.load_state(small) && e.n_past() == past,
+        "load the 8K memory file into a 32K context (n_past " + std::to_string(e.n_past()) + ")");
+  Turn t4b = ask(e, work, false, "What was the result after adding 100? Number only.", false);
+  check(t4b.answer.find("1000") != std::string::npos || t4b.answer.find("1,000") != std::string::npos,
+        "a turn after loading the 8K file into 32K: 1000");
 
   Turn t5 = ask(e, work, false, "Is 17 a prime number? Think it through, then answer yes or no.", true, 1500);
   check(!t5.thinking.empty() && (t5.answer.find("es") != std::string::npos), "thinking on: thinks, then answers yes");

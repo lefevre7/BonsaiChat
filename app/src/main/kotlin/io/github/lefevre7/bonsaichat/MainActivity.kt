@@ -29,6 +29,7 @@ import io.github.lefevre7.bonsaichat.ui.ChatScreen
 import io.github.lefevre7.bonsaichat.ui.LicensesScreen
 import io.github.lefevre7.bonsaichat.ui.ModelsScreen
 import io.github.lefevre7.bonsaichat.ui.SettingsScreen
+import io.github.lefevre7.bonsaichat.ui.startChat
 import io.github.lefevre7.bonsaichat.util.Media
 import io.github.lefevre7.bonsaichat.util.TextFile
 import java.io.File
@@ -170,8 +171,7 @@ class MainActivity : ComponentActivity() {
         Toast.makeText(this@MainActivity, what, Toast.LENGTH_LONG).show()
       }
       if (images.isEmpty() && files.isEmpty()) return@launch
-      val s = app.settings.state.value
-      val id = app.db.newChat(model, s.kv, s.systemPrompt)
+      val id = startChat(app, model)
       app.draft(id).let { d ->
         d.images += images
         d.files += files

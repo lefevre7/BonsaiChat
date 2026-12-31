@@ -39,7 +39,7 @@ class ChatFlowIntegrationTest {
     val afterTwo = ChatFormat.userTurn(sys, true, "What is 36 x 25?") + ChatFormat.historyTurn("900") +
       ChatFormat.userTurn(sys, false, "Add 100.") + ChatFormat.historyTurn("1000")
     assertEquals(afterTwo, engine1.memory.toString())
-    assertTrue(db.stateFile(id).readText().endsWith(afterTwo))
+    assertTrue(db.memory.state(id).readText().endsWith(afterTwo))
     assertEquals(listOf("What is 36 x 25?", "900", "Add 100.", "1000"), db.messages(id).map { it.text })
 
     // The app restarts: a new engine loads the memory file and goes on.
@@ -72,7 +72,7 @@ class ChatFlowIntegrationTest {
 
     // Deleting the first chat leaves the new one.
     app.db.deleteChat(id)
-    assertFalse(db.stateFile(id).exists())
+    assertFalse(db.memory.state(id).exists())
     assertEquals(listOf(created), db.chats().map { it.id })
   }
 }

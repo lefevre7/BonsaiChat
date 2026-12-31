@@ -20,6 +20,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.rule.GrantPermissionRule
 import io.github.lefevre7.bonsaichat.data.Catalog
 import io.github.lefevre7.bonsaichat.data.KvChoice
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import io.github.lefevre7.bonsaichat.data.Message
 import org.junit.After
 import org.junit.Before
 import org.junit.Assert.assertNotNull
@@ -70,7 +74,7 @@ class AppDeviceTest {
   fun deleteChatInSettingsAsksThenDeletesTheChat() {
     val id = app.db.newChat("2b", KvChoice.Q4, "")
     app.db.updateChat(id, android.content.ContentValues().apply { put("title", "Device chat") })
-    app.db.stateFile(id).writeBytes(ByteArray(3_000_000))  // a 3 MB memory file
+    app.db.memory.state(id).writeBytes(ByteArray(3_000_000))  // a 3 MB memory file
     compose.onNodeWithContentDescription("Settings").performClick()
     // Settings is a lazy list, and its storage numbers arrive from a background thread (0.3.1).
     val list = compose.onNode(hasScrollToNodeAction())
@@ -114,6 +118,42 @@ class AppDeviceTest {
     ChatService.answerReady(app, "Device chat")
     waitFor { nm.activeNotifications.any { it.id == 2 } }
     nm.cancel(2)
+  }
+
+  @Test
+  fun editingAQuestionAsksFirstThenPutsItInTheComposer() {
+    val id = app.db.newChat("2b", KvChoice.Q4, "")
+    app.db.updateChat(id, android.content.ContentValues().apply { put("title", "Rome") })
+    app.db.addMessage(Message(0, id, "user", "Plan a trip to Rome"))
+    app.db.addMessage(Message(0, id, "assistant", "Day 1: the Colosseum"))
+    compose.onNodeWithText("Rome").performClick()
+    compose.onNodeWithText("Edit").performClick()
+    compose.onNodeWithText("Sending the edited message deletes the message after it.").assertIsDisplayed()
+    compose.onNode(hasText("Edit") and hasAnyAncestor(isDialog())).performClick()
+    compose.onNodeWithText("Editing your message").assertIsDisplayed()
+    compose.onNode(hasSetTextAction() and hasText("Plan a trip to Rome")).assertIsDisplayed()
+    compose.onNodeWithText("Cancel editing").performClick()
+    compose.onNodeWithText("Editing your message").assertDoesNotExist()
+  }
+
+  @Test
+  fun aLongChatOpensAtItsBottomAndTheButtonGoesBackDown() {
+    // 0.3.1 jumped to the top of the last message, and a long answer couldn't be scrolled down (decision 39.5).
+    val id = app.db.newChat("2b", KvChoice.Q4, "")
+    app.db.updateChat(id, android.content.ContentValues().apply { put("title", "Long chat") })
+    for (i in 1..8) {
+      app.db.addMessage(Message(0, id, "user", "Question $i"))
+      app.db.addMessage(Message(0, id, "assistant", (1..40).joinToString("\n") { "Answer $i line $it" }))
+    }
+    compose.onNodeWithText("Long chat").performClick()
+    compose.waitForIdle()
+    compose.onNodeWithText("Answer 8 line 40", substring = true).assertIsDisplayed()
+    compose.onNodeWithContentDescription("Scroll to the bottom").assertDoesNotExist()
+    compose.onNode(hasScrollToNodeAction()).performTouchInput { swipeDown(startY = top + 50f, endY = bottom - 50f) }
+    compose.waitForIdle()
+    compose.onNodeWithContentDescription("Scroll to the bottom").assertIsDisplayed().performClick()
+    compose.waitForIdle()
+    compose.onNodeWithText("Answer 8 line 40", substring = true).assertIsDisplayed()
   }
 
   private fun waitFor(what: () -> Boolean) {

@@ -75,7 +75,7 @@ class SettingsScreenTest {
   @Test
   fun `Delete chat asks first, then deletes the whole chat`() {
     val id = TestData.chat(app.db, "Trip plans", messages = arrayOf("user" to "Hi"))
-    app.db.stateFile(id).writeBytes(ByteArray(2_000_000))  // a 2 MB memory file
+    app.db.memory.state(id).writeBytes(ByteArray(2_000_000))  // a 2 MB memory file
     show()
     waitForNumbers()
     scrollTo("Trip plans: 2 MB").assertIsDisplayed()
@@ -86,15 +86,15 @@ class SettingsScreenTest {
     scrollTo("Delete chat").performClick()
     compose.onNodeWithText("Delete").performClick()
     assertNull(app.db.chat(id))
-    assertFalse(app.db.stateFile(id).exists())
+    assertFalse(app.db.memory.state(id).exists())
     compose.waitUntil(5_000) { compose.onAllNodes(hasText("Trip plans: 2 MB")).fetchSemanticsNodes().isEmpty() }
   }
 
   @Test
   fun `no button says Delete memory any more, and storage counts the kept memory too`() {
     val id = TestData.chat(app.db, "Trip plans")
-    app.db.stateFile(id).writeBytes(ByteArray(1_000_000))
-    app.db.prevFile(id).writeBytes(ByteArray(1_000_000))  // the memory from before its last question (0.3.1)
+    app.db.memory.state(id).writeBytes(ByteArray(1_000_000))
+    app.db.memory.prev(id).writeBytes(ByteArray(1_000_000))  // the memory from before its last question (0.3.1)
     show()
     waitForNumbers()
     compose.onNodeWithText("Delete memory", substring = true).assertDoesNotExist()
@@ -105,7 +105,7 @@ class SettingsScreenTest {
   @Test
   fun `the numbers come from a background read, with a placeholder until then`() {
     val id = TestData.chat(app.db, "Trip plans")
-    app.db.stateFile(id).writeBytes(ByteArray(3_000_000))
+    app.db.memory.state(id).writeBytes(ByteArray(3_000_000))
     val f = settingsFacts(app)
     assertEquals(listOf(id to 3_000_000L), f.chats.map { it.first.id to it.second })
     assertEquals(3_000_000L, f.memoryBytes)
@@ -205,6 +205,28 @@ class SettingsScreenTest {
   }
 
   @Test
+  fun `Reset shows PrismML's value in a box that still has focus`() {
+    // 0.3.1 kept showing the typed number until the box lost focus (the 0.4.0 live test).
+    show()
+    val box = box("Temperature (thinking off)")
+    box.performTextReplacement("1.5")
+    assertEquals(1.5f, app.settings.state.value.plain.temperature)
+    scrollTo(hasText("Reset to PrismML's values"))
+    compose.onAllNodesWithText("Reset to PrismML's values").onFirst().performClick()
+    box("Temperature (thinking off)").assertTextEquals(numberText(SamplerSettings.PRISM_PLAIN.temperature, false))
+  }
+
+  @Test
+  fun `a box keeps what's typed while it's typed`() {
+    show()
+    box("Temperature (thinking off)").performTextReplacement("0.")
+    box("Temperature (thinking off)").assertTextEquals("0.")  // not "0.00"
+    box("Top-p (thinking off)").performTextReplacement("5")
+    box("Top-p (thinking off)").assertTextEquals("5")  // saved as 1, the most it can be
+    assertEquals(1f, app.settings.state.value.plain.topP)
+  }
+
+  @Test
   fun `picture reading can be turned off`() {
     show()
     scrollTo(isToggleable()).assertIsOn().performClick()  // the screen's only switch
@@ -269,5 +291,12 @@ class SettingsScreenTest {
     show()
     scrollTo(isToggleable()).performClick()
     io.mockk.verify { app.engine.settingsChanged() }
+  }
+
+  @Test
+  fun `storage says which chats keep a memory file`() {
+    show()
+    waitForNumbers()
+    scrollTo("Only the 3 most recently used chats keep a memory file", substring = true).assertIsDisplayed()
   }
 }

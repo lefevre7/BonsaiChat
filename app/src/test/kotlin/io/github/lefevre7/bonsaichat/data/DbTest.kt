@@ -77,24 +77,24 @@ class DbTest {
     val id = db.newChat("2b", KvChoice.Q4, "")
     val picture = File(app.filesDir, "images/p.jpg").apply { parentFile!!.mkdirs(); writeText("jpg") }
     db.addMessage(Message(0, id, "user", "Look", images = listOf(picture.path)))
-    db.stateFile(id).writeText("memory")
-    db.snapFile(id).writeText("snapshot")
+    db.memory.state(id).writeText("memory")
+    db.memory.snapshot(id).writeText("snapshot")
     db.deleteChat(id)
     assertNull(db.chat(id))
     assertTrue(db.messages(id).isEmpty())
     assertFalse(picture.exists())
-    assertFalse(db.stateFile(id).exists())
-    assertFalse(db.snapFile(id).exists())
+    assertFalse(db.memory.state(id).exists())
+    assertFalse(db.memory.snapshot(id).exists())
   }
 
   @Test
   fun `deleting only the memory keeps the text and resets the cache count`() {
     val id = TestData.chat(db, "Trip", messages = arrayOf("user" to "Hi", "assistant" to "Hello"))
     db.updateChat(id, ContentValues().apply { put("n_past", 320) })
-    db.stateFile(id).writeBytes(ByteArray(1500))
-    assertEquals(1500, db.memoryBytes(id))
+    db.memory.state(id).writeBytes(ByteArray(1500))
+    assertEquals(1500, db.memory.bytes(id))
     db.deleteMemory(id)
-    assertFalse(db.stateFile(id).exists())
+    assertFalse(db.memory.state(id).exists())
     assertEquals(0, db.chat(id)!!.nPast)
     assertEquals(2, db.messages(id).size)
   }
@@ -103,11 +103,11 @@ class DbTest {
   fun `memory files add up, snapshots don't count`() {
     val a = db.newChat("2b", KvChoice.Q4, "")
     val b = db.newChat("2b", KvChoice.Q4, "")
-    db.stateFile(a).writeBytes(ByteArray(1000))
-    db.stateFile(b).writeBytes(ByteArray(2500))
-    db.snapFile(b).writeBytes(ByteArray(9999))
-    assertEquals(3500, db.totalMemoryBytes())
-    assertEquals(0, db.memoryBytes(b + 1))
+    db.memory.state(a).writeBytes(ByteArray(1000))
+    db.memory.state(b).writeBytes(ByteArray(2500))
+    db.memory.snapshot(b).writeBytes(ByteArray(9999))
+    assertEquals(3500, db.memory.totalBytes())
+    assertEquals(0, db.memory.bytes(b + 1))
   }
 
   @Test
@@ -169,16 +169,43 @@ class DbTest {
   @Test
   fun `the memory kept from before the last question is recorded, counted and deleted with the chat`() {
     val id = TestData.chat(db)
-    assertNull(db.prevMemory(id))
-    db.savePrevMemory(id, Db.PrevMemory(42, 1234))
-    assertEquals(Db.PrevMemory(42, 1234), db.prevMemory(id))
-    db.stateFile(id).writeBytes(ByteArray(10))
-    db.prevFile(id).writeBytes(ByteArray(5))
-    assertEquals(15, db.memoryBytes(id))
-    assertEquals(15, db.totalMemoryBytes())
-    db.prevInfoFile(id).writeText("not json")
-    assertNull(db.prevMemory(id))  // damaged: treated as none
+    assertNull(db.memory.readPrev(id))
+    db.memory.writePrev(id, MemoryFiles.Prev(42, 1234))
+    assertEquals(MemoryFiles.Prev(42, 1234), db.memory.readPrev(id))
+    db.memory.state(id).writeBytes(ByteArray(10))
+    db.memory.prev(id).writeBytes(ByteArray(5))
+    assertEquals(15, db.memory.bytes(id))
+    assertEquals(15, db.memory.totalBytes())
+    db.memory.prevInfo(id).writeText("not json")
+    assertNull(db.memory.readPrev(id))  // damaged: treated as none
     db.deleteChat(id)
-    assertFalse(db.prevFile(id).exists() || db.prevInfoFile(id).exists())
+    assertFalse(db.memory.prev(id).exists() || db.memory.prevInfo(id).exists())
+  }
+
+  @Test
+  fun `the screens hear when a memory file goes`() {
+    // The three-chat rule deleted another chat's .prev after the turn's last write, so a size could stay 20 MB too high (review 2).
+    val id = TestData.chat(db)
+    db.memory.prev(id).writeBytes(ByteArray(4))
+    val before = db.version.value
+    db.memory.forgetPrev(id)
+    assertTrue(db.version.value > before)
+  }
+
+  @Test
+  fun `chats with memory files, newest first, and dropping one keeps its size for the screens`() {
+    val a = TestData.chat(db)
+    val b = TestData.chat(db)
+    db.memory.state(a).apply { writeBytes(ByteArray(3)); setLastModified(2_000_000) }
+    db.memory.state(b).apply { writeBytes(ByteArray(3)); setLastModified(1_000_000) }
+    db.memory.prev(b).writeBytes(ByteArray(2))
+    db.memory.writePrev(a, MemoryFiles.Prev(1, 0))
+    db.updateChat(b, ContentValues().apply { put("n_past", 77) })
+    assertEquals(listOf(a, b), db.memory.withState())
+    assertEquals(setOf(a, b), db.memory.withPrev())
+    db.memory.drop(b)
+    assertEquals(listOf(a), db.memory.withState())
+    assertFalse(db.memory.prev(b).exists())
+    assertEquals(77, db.chat(b)!!.nPast)
   }
 }

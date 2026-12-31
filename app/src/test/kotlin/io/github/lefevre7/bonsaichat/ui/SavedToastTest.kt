@@ -46,16 +46,59 @@ class SavedToastTest {
   }
 
   @Test
-  fun `cancel drops a waiting toast, and a button drops it too`() {
+  fun `cancel drops a waiting toast`() {
     toast.afterTyping("Top-k (thinking off)")
-    toast.cancel()
+    toast.cancel("Top-k (thinking off)")
     pass(2 * SavedToast.TYPING_PAUSE_MS)
     assertEquals(0, ShadowToast.shownToastCount())
-    toast.afterTyping("Top-k (thinking off)")
     toast.now("Read pictures")
+    assertEquals("Read pictures saved", ShadowToast.getTextOfLatestToast())
+  }
+
+  @Test
+  fun `a change made while another's toast waits names both, once`() {
+    // Review 2: typing in Temperature, then Top-p within a second, announced only Top-p (owner: name both).
+    toast.afterTyping("Temperature (thinking off)")
+    pass(300)
+    toast.afterTyping("Top-p (thinking off)")
+    pass(300)
+    toast.afterTyping("Temperature (thinking off)")  // back to the first box: still one name each, in order of the last change
     pass(2 * SavedToast.TYPING_PAUSE_MS)
     assertEquals(1, ShadowToast.shownToastCount())
-    assertEquals("Read pictures saved", ShadowToast.getTextOfLatestToast())
+    assertEquals("Top-p (thinking off) and Temperature (thinking off) saved", ShadowToast.getTextOfLatestToast())
+  }
+
+  @Test
+  fun `a button pressed while a typed change waits names both at once`() {
+    toast.afterTyping("Top-k (thinking off)")
+    toast.now("Read pictures")
+    assertEquals("Top-k (thinking off) and Read pictures saved", ShadowToast.getTextOfLatestToast())
+    pass(2 * SavedToast.TYPING_PAUSE_MS)
+    assertEquals(1, ShadowToast.shownToastCount())  // the waiting one isn't said again
+    toast.afterTyping("Min-p (thinking on)")
+    toast.now("Sampling (thinking on)", "Sampling (thinking on) is back to PrismML's values")
+    assertEquals("Min-p (thinking on) saved. Sampling (thinking on) is back to PrismML's values", ShadowToast.getTextOfLatestToast())
+    toast.afterTyping("Top-k (thinking off)")
+    toast.now("Top-k (thinking off)")  // the same setting: named once
+    assertEquals("Top-k (thinking off) saved", ShadowToast.getTextOfLatestToast())
+  }
+
+  @Test
+  fun `names read like a sentence`() {
+    assertEquals("", SavedToast.names(emptyList()))
+    assertEquals("A", SavedToast.names(listOf("A")))
+    assertEquals("A and B", SavedToast.names(listOf("A", "B")))
+    assertEquals("A, B and C", SavedToast.names(listOf("A", "B", "C")))
+  }
+
+  @Test
+  fun `cancel for another box keeps the waiting toast`() {
+    // Typed a number in Top-k, then cleared Top-p before the pause: Top-k was saved, so it still says so.
+    toast.afterTyping("Top-k (thinking off)")
+    toast.cancel("Top-p (thinking off)")
+    pass(2 * SavedToast.TYPING_PAUSE_MS)
+    assertEquals(1, ShadowToast.shownToastCount())
+    assertEquals("Top-k (thinking off) saved", ShadowToast.getTextOfLatestToast())
   }
 
   @Test

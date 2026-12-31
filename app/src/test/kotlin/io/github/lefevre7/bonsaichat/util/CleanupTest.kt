@@ -7,6 +7,7 @@ import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -17,6 +18,10 @@ class CleanupTest {
   private val db = app.db
   private val now = 10 * Cleanup.GRACE_MS
 
+  // The app runs the same cleanup as it starts, at the real time: let it finish before the test's files exist.
+  @Before
+  fun waitForStartupCleanup() = app.startupCleanup.join()
+
   private fun file(dir: File, name: String, age: Long) =
     File(dir, name).apply { parentFile!!.mkdirs(); writeText("x"); setLastModified(now - age) }
 
@@ -24,8 +29,8 @@ class CleanupTest {
   fun `leftover snapshots, unused pictures and copied camera photos go`() {
     val images = File(app.filesDir, "images")
     val camera = File(app.cacheDir, "camera")
-    val snap = file(db.chatsDir(), "7.snap", 0)
-    val state = file(db.chatsDir(), "7.state", 0)
+    val snap = file(db.memory.dir(), "7.snap", 0)
+    val state = file(db.memory.dir(), "7.state", 0)
     val used = file(images, "used.jpg", 2 * Cleanup.GRACE_MS)
     val unused = file(images, "unused.jpg", 2 * Cleanup.GRACE_MS)
     val fresh = file(images, "fresh.jpg", 1000)  // may be a share on its way into a chat

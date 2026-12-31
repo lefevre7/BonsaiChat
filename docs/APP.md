@@ -1,6 +1,20 @@
-# Bonsai Chat (current version: 0.3.1, 2026-12-30)
+# Bonsai Chat (current version: 0.4.0, 2026-12-30)
 
-What the app does, how a turn works, and where it differs from `docs/PLAN.md` (owner's answers 1–38). `docs/DESIGN.md` has the design; `CHANGELOG.md` lists every version.
+What the app does, how a turn works, and where it differs from `docs/PLAN.md` (owner's answers 1–39). `docs/DESIGN.md` has the design; `CHANGELOG.md` lists every version.
+
+## 0.4.0 (2026-12-30)
+
+The owner's four requests (`docs/PLAN.md` decision 39), then two reviews' fixes; `CHANGELOG.md` has the details.
+- **Memory files for 3 chats:** a 400-word chat's memory file is about 20 MB with the 2B because 19.27 MiB is the model's fixed linear-attention state, so only the 3 most recently used chats keep one now. The copy kept for editing the last question stays only for the chat written last (so that chat takes about 40 MB).
+- **The chat follows the answer** at the very bottom while you're at the bottom; touch the list to read and it stops; the ↓ button, or sending, goes back down and follows again.
+- **New chat** asks only for the model, and starts at once when one model is downloaded. The KV cache is set in Settings.
+- **Edit** waits while the chat has a question running or waiting. Editing a question that got no answer needs no re-read.
+- **Deleting** a chat that's writing stops it, even while its model loads, and the chat goes as soon as its turn ends.
+- **Settings:** Reset shows PrismML's values even in a box that's being typed in. **The chat** stays at its bottom when the keyboard opens or the composer grows.
+- **"Saved" toasts** name every change still unannounced ("Temperature (thinking off) and Top-p (thinking off) saved"), and the **"Waiting" line** says whether a question here waits or one sent now would.
+- **Not in this release:** the training-free loop, until PrismML's llama.cpp adds looping, and an edit that shrinks a chat that grew (to-dos in `AGENTS.md`).
+
+**Checked:** 306 JVM tests (1 skipped, opt-in) and 10 instrumented tests, 0 failures, plus the opt-in engine test; merged coverage 92.6% of lines and 76.7% of branches; lint clean; the engine's Mac check passes; a live test on the emulator with the 2B (`CHANGELOG.md` lists what).
 
 ## 0.3.1 (2026-12-30)
 
@@ -104,7 +118,7 @@ A patch release. Full list in `CHANGELOG.md`.
   - The image reader loads the first time a chat has a picture. It can be turned off in Settings.
 - **Files:** .txt, .md, code and PDF attachments. PDF text uses Android's own reader: built in from Android 15, or on 12–14 with Google's "S extension" 13. A message carries at most 350,000 characters (about 90K tokens); a longer file is cut to 340,000, with a note (since 0.3.0).
 - **Thinking:** off by default, with a Think switch per chat. The thinking text folds away under each answer.
-- **Chat memory:** every chat saves its memory (KV cache plus linear-attention state) to `files/chats/<id>.state` after each answer, so it reopens without re-reading. These files are never deleted automatically. Settings shows their sizes, with a Delete chat button for each (since 0.1.1; it asks first), and warns below 1 GB of free storage.
+- **Chat memory:** a chat saves its memory (KV cache plus linear-attention state) to `files/chats/<id>.state` after each answer, so it continues without re-reading. Since 0.4.0 only the 3 most recently used chats keep one (about 20 MB each with the 2B and 53 MB with the 4B, however short), and only the chat written last keeps the copy for editing its last question; older chats are re-read when continued. Settings shows their sizes, with a Delete chat button for each (since 0.1.1; it asks first), and warns below 1 GB of free storage.
 - **Background:** answers, long reads and downloads keep running with a notification whose Stop button stops them all. A second notification appears when an answer finishes while the app is in the background.
 - **Settings:** (a toast says each change is saved, since 0.3.1)
   - samplers (PrismML's values by default, a slider and number box each, separate sets for thinking on and off);
@@ -163,7 +177,8 @@ JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ./gradle
 
 The APK is `app/build/outputs/apk/release/app-release.apk`; copy it to `build-out/serve/bonsai-chat-<version>.apk` for the phone.
 
-- 0.3.1, for the phone and GitHub pre-releases (debug key): sha256 `e632f87d31da3fdbfb4e215e32095d18e3edc51a3ca878e1a3a3445d6d22bd1e`, 29,215,442 bytes.
+- 0.4.0, for the phone and GitHub pre-releases (debug key): sha256 `e8c7026e08a8c1c1cec117e59305e340f43e4138391b22cff3384f8c1bf2b188`, 29,239,494 bytes; notes in `build-out/release/RELEASE_NOTES-0.4.0.md`.
+- 0.3.1 (debug key): sha256 `e632f87d31da3fdbfb4e215e32095d18e3edc51a3ca878e1a3a3445d6d22bd1e`, 29,215,442 bytes (in `build-out/old-apks/`).
 - 0.3.0, for the phone (debug key): sha256 `5fe9c25af9e23c4370c2068154079cb438aeea037df297183e329b7b3086ae2d`, 29,147,222 bytes (in `build-out/old-apks/`).
 - 0.3.0, unsigned (`build-out/old-apks/`): sha256 `a952930e17f27417ade4b8fcf1d0615a59eb548288ff1125ed6ff8f5d57b758e`, 29,139,030 bytes.
 - 0.2.0: sha256 `3d818ae4fd743a8e074e8b279da510d5bf3ede34dd3d1b39436a41dd9a2cadf4`, 29,119,162 bytes (in `build-out/old-apks/`).

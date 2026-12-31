@@ -7,7 +7,7 @@ Chat with PrismML's Ternary Bonsai 2 (2B or 4B) on an Android phone, offline:
 
 It uses llama.cpp (PrismML's fork) on the CPU. The GPU (Vulkan) is off for now: it crashed on the Adreno 660.
 
-Status: 0.3.1 (2026-12-30), checked on the Mac, the JVM and the emulator; not yet on a real phone. See `docs/APP.md`, `docs/DESIGN.md` and `CHANGELOG.md`. For agents and maintainers: `AGENTS.md`.
+Status: 0.4.0 (2026-12-30), checked on the Mac, the JVM and the emulator; not yet on a real phone. See `docs/APP.md`, `docs/DESIGN.md` and `CHANGELOG.md`. For agents and maintainers: `AGENTS.md`.
 
 **Phones:** Android 12 or newer, arm64. The app downloads the model you pick from PrismML's Hugging Face pages (pinned versions, checked by sha256):
 - 2B: 517 MB, plus 365 MB for its image reader;
@@ -93,7 +93,7 @@ export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 
 The first build downloads Gradle and the app's libraries, so it needs the internet. The APK is `app/build/outputs/apk/release/app-release.apk`. Release builds are signed with your own debug key: they're test builds, meant for installing from a computer, not for the Play Store.
 
-GitHub pre-releases are this debug-signed build. `./gradlew assembleUnsignedRelease` makes the same app with no signature (`app/build/outputs/apk/unsignedRelease/app-unsignedRelease-unsigned.apk`), the form published on GitHub Releases, for signing with your own key.
+GitHub pre-releases are this debug-signed build. `./gradlew assembleUnsignedRelease` makes the same app with no signature (`app/build/outputs/apk/unsignedRelease/app-unsignedRelease-unsigned.apk`), kept for a future signed release: it can't be installed until it's signed with your own key.
 
 Install it on a phone (USB debugging on) or an emulator:
 

@@ -8,6 +8,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +20,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -28,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -44,6 +48,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -59,6 +64,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -77,6 +83,7 @@ import io.github.lefevre7.bonsaichat.util.MemoryInfo
 import io.github.lefevre7.bonsaichat.util.TextFile
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -106,7 +113,7 @@ class Draft {
     else images.filter { it !in editedImages }.forEach { it.delete() }  // switching edits: drop pictures added to the last one
     editing = m.id
     editedImages = m.images.map(::File).toSet()
-    text = m.text
+    text = if (m.text == Db.TOO_BIG) "" else m.text  // the placeholder for a text too big to load isn't the question
     images.clear()
     images += editedImages
     files.clear()
@@ -164,11 +171,14 @@ fun ChatScreen(app: BonsaiApp, chatId: Long, back: () -> Unit, openChat: (Long) 
   val messages = remember(dbVersion) { app.db.messages(chatId) }
   val live by app.engine.live.collectAsState()
   val busyChat by app.engine.busyChat.collectAsState()
+  val pendingChats by app.engine.pendingChats.collectAsState()
   val stoppable by app.engine.stoppable.collectAsState()
   val status by app.engine.status.collectAsState()
   val speedNote by app.engine.speedNote.collectAsState()
   val settings by app.settings.state.collectAsState()
   val busyHere = busyChat == chatId
+  val pendingHere = chatId in pendingChats  // a turn of this chat runs or waits: no editing until it's done
+  val mine = live?.takeIf { it.chatId == chatId }  // the answer being written here, not in another chat
   val draft = remember { app.draft(chatId) }
   var menu by remember { mutableStateOf(false) }
   var attachMenu by remember { mutableStateOf(false) }
@@ -188,9 +198,29 @@ fun ChatScreen(app: BonsaiApp, chatId: Long, back: () -> Unit, openChat: (Long) 
       }
     }
   }
-  LaunchedEffect(messages.size, live?.answer?.length, live?.thinking?.length) {
-    val n = messages.size + (if (live != null) 1 else 0)
-    if (n > 0) list.animateScrollToItem(n - 1)
+  // Follow the answer at the very bottom while the list is at the bottom (owner's answer 9A,
+  // 2026-12-30). Touching the list stops following; a scroll that ends at the bottom follows again,
+  // and so do the ↓ button and sending (owner, 2026-12-30). A chat opens at its bottom. (0.3.1
+  // jumped to the top of the last message about 12 times a second, so a long answer couldn't be
+  // scrolled down.) Kept when the phone turns.
+  var follow by rememberSaveable { mutableStateOf(true) }
+  val items = (if (messages.isEmpty() && mine == null) 1 else 0) + messages.size + (if (mine != null) 1 else 0)
+  LaunchedEffect(list) {
+    // A finger on the list: stop at once, so the next words don't pull it back down mid-drag.
+    launch { list.interactionSource.interactions.collect { if (it is DragInteraction.Start) follow = false } }
+    // The keyboard or a taller composer makes the list shorter: it stays at the bottom while following
+    // (the 0.4.0 live test: otherwise the end of the last answer slipped under the composer).
+    launch {
+      snapshotFlow { list.layoutInfo.viewportSize.height }.drop(1).collect {
+        val n = list.layoutInfo.totalItemsCount
+        if (follow && n > 0) list.scrollToEnd(n)
+      }
+    }
+    // After each scroll (a drag, its fling, the ↓ button): at the bottom means follow, anywhere else means don't.
+    snapshotFlow { list.isScrollInProgress }.drop(1).collect { scrolling -> if (!scrolling) follow = !list.canScrollForward }
+  }
+  LaunchedEffect(items, mine?.answer?.length, mine?.thinking?.length) {
+    if (follow && items > 0) list.scrollToEnd(items)
   }
 
   fun addImages(uris: List<Uri>, after: () -> Unit = {}) = scope.launch {
@@ -260,31 +290,41 @@ fun ChatScreen(app: BonsaiApp, chatId: Long, back: () -> Unit, openChat: (Long) 
   ) { pad ->
     Column(Modifier.padding(pad).fillMaxSize().imePadding()) {
       if (chat.nCtx > 0) LinearProgressIndicator(progress = { (chat.nPast.toFloat() / chat.nCtx).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-      LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
-                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (messages.isEmpty() && live == null) item {
-          Text("Ask anything, or attach pictures or files with +. Answers are written on this phone; nothing leaves it.",
-               style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(8.dp))
-        }
-        items(messages, key = { it.id }) { m ->
-          MessageBubble(m, onDetails = { details = m }, editEnabled = !busyHere, onEdit = {
-            // Editing replaces this question and deletes what follows it: say so first (13A).
-            val after = messages.count { it.id > m.id }
-            if (after == 0) draft.startEditing(m) else askEdit = m to after
-          })
-        }
-        live?.takeIf { it.chatId == chatId }?.let { l ->
-          item(key = "live") {
-            MessageBubble(Message(-1, chatId, "assistant", l.answer, l.thinking), liveTokS = l.tokS, onDetails = {})
+      Box(Modifier.weight(1f).fillMaxWidth()) {
+        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
+                   verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          if (messages.isEmpty() && mine == null) item {
+            Text("Ask anything, or attach pictures or files with +. Answers are written on this phone; nothing leaves it.",
+                 style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(8.dp))
           }
+          items(messages, key = { it.id }) { m ->
+            MessageBubble(m, onDetails = { details = m }, editEnabled = !pendingHere, onEdit = {
+              // Editing replaces this question and deletes what follows it: say so first (13A).
+              val after = messages.count { it.id > m.id }
+              if (after == 0) draft.startEditing(m) else askEdit = m to after
+            })
+          }
+          mine?.let { l ->
+            item(key = "live") {
+              MessageBubble(Message(-1, chatId, "assistant", l.answer, l.thinking), liveTokS = l.tokS, onDetails = {})
+            }
+          }
+        }
+        if (list.canScrollForward) {
+          SmallFloatingActionButton(onClick = {
+            follow = true
+            scope.launch { list.scrollToEnd(items) }
+          }, modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)) { Icon(Icons.Default.KeyboardArrowDown, "Scroll to the bottom") }
         }
       }
       if (busyHere && status.isNotEmpty()) {
-        val speed = live?.takeIf { it.chatId == chatId && it.tokS > 0 && status.startsWith("Writing") }
+        val speed = mine?.takeIf { it.tokS > 0 && status.startsWith("Writing") }
         Text(status + (speed?.let { " %.1f tokens/s".format(it.tokS) } ?: ""),
              style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp))
       } else if (busyChat >= 0 && !busyHere) {
-        Text("Waiting: another chat is writing.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp))
+        // Says what applies (owner, 2026-12-31): a question here waits, or one sent now would.
+        Text(if (pendingHere) "Waiting: another chat is writing." else "Another chat is writing; a question sent here waits for it.",
+             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp))
       }
       if (draft.editing != null) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -352,6 +392,7 @@ fun ChatScreen(app: BonsaiApp, chatId: Long, back: () -> Unit, openChat: (Long) 
                     "${"%,d".format(Media.MAX_MESSAGE_CHARS)} (about 90K tokens). Remove a file or shorten it.")
                 }
               } else {
+                follow = true  // sending goes to the bottom and follows the answer (owner, 2026-12-30)
                 val editing = draft.editing
                 if (editing != null) {
                   app.engine.editAndSend(chatId, editing, draft.text.trim(), draft.images.toList(), draft.files.toList(), draft.fineDetail)
@@ -380,8 +421,12 @@ fun ChatScreen(app: BonsaiApp, chatId: Long, back: () -> Unit, openChat: (Long) 
     AlertDialog(
       onDismissRequest = { askEdit = null },
       title = { Text("Edit this message?") },
-      text = { Text("Sending the edited message deletes " + (if (after == 1) "the message after it." else "the $after messages after it.")) },
-      confirmButton = { TextButton(onClick = { draft.startEditing(m); askEdit = null }) { Text("Edit") } },
+      text = {
+        Text("Sending the edited message deletes " + (if (after == 1) "the message after it." else "the $after messages after it.") +
+             (if (pendingHere) " Wait until this chat's answer is done." else ""))
+      },
+      // Checked again here: a question sent in the meantime would be deleted without being counted.
+      confirmButton = { TextButton(enabled = !pendingHere, onClick = { draft.startEditing(m); askEdit = null }) { Text("Edit") } },
       dismissButton = { TextButton(onClick = { askEdit = null }) { Text("Cancel") } },
     )
   }
@@ -429,7 +474,7 @@ private fun MessageBubble(m: Message, liveTokS: Double = 0.0, onDetails: () -> U
           if (m.text.isNotEmpty()) SelectionContainer { Text(m.text) }
         }
       }
-      // Copy and Edit, like an answer's Copy (owner's answer 11A); Edit waits while this chat writes (14A).
+      // Copy and Edit, like an answer's Copy (owner's answer 11A); Edit waits while this chat writes or has a question waiting (14A).
       Row {
         if (m.text.isNotEmpty()) TextButton(onClick = { copyText(c, m.text) }) { Text("Copy") }
         TextButton(onClick = onEdit, enabled = editEnabled) { Text("Edit") }
@@ -454,6 +499,12 @@ private fun MessageBubble(m: Message, liveTokS: Double = 0.0, onDetails: () -> U
       if (m.id >= 0) TextButton(onClick = { copyText(c, m.text) }) { Text("Copy") }
     }
   }
+}
+
+/** Scrolls to the very end of the last of [items] items, however tall it is. */
+internal suspend fun LazyListState.scrollToEnd(items: Int) {
+  scrollToItem(items - 1)
+  scrollBy(1_000_000f)  // past the last item's top to its end; the list stops at its own end
 }
 
 /** "800 chars" or "3K chars": a file's size in the composer. */

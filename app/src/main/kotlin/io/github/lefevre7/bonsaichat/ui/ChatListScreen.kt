@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -40,10 +41,11 @@ import androidx.compose.ui.unit.dp
 import io.github.lefevre7.bonsaichat.BonsaiApp
 import io.github.lefevre7.bonsaichat.data.Catalog
 import io.github.lefevre7.bonsaichat.data.Chat
-import io.github.lefevre7.bonsaichat.data.KvChoice
 import io.github.lefevre7.bonsaichat.engine.MemoryPlan
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -52,6 +54,10 @@ fun ChatListScreen(app: BonsaiApp, openChat: (Long) -> Unit, openModels: () -> U
   val modelVersion by app.models.version.collectAsState()
   val settings by app.settings.state.collectAsState()
   val chats = remember(dbVersion) { app.db.chats() }
+  // Memory file sizes come from the disk: read them off the main thread, after the list shows.
+  val memory by produceState(emptyMap<Long, Long>(), dbVersion) {
+    value = withContext(Dispatchers.IO) { app.db.chats().associate { it.id to app.db.memory.bytes(it.id) } }
+  }
   val downloaded = remember(modelVersion) { app.models.downloaded() }
   var newChat by remember { mutableStateOf(false) }
   var toDelete by remember { mutableStateOf<Chat?>(null) }
@@ -64,7 +70,14 @@ fun ChatListScreen(app: BonsaiApp, openChat: (Long) -> Unit, openModels: () -> U
       })
     },
     floatingActionButton = {
-      ExtendedFloatingActionButton(onClick = { if (downloaded.isEmpty()) openModels() else newChat = true },
+      ExtendedFloatingActionButton(onClick = {
+        // With one model there's nothing to choose: the chat starts at once (owner's answer 10A).
+        when (downloaded.size) {
+          0 -> openModels()
+          1 -> openChat(startChat(app, downloaded.single().id))
+          else -> newChat = true
+        }
+      },
                                    icon = { Icon(Icons.Default.Add, null) }, text = { Text("New chat") })
     },
   ) { pad ->
@@ -83,7 +96,7 @@ fun ChatListScreen(app: BonsaiApp, openChat: (Long) -> Unit, openModels: () -> U
           Row(Modifier.padding(12.dp)) {
             Column(Modifier.weight(1f)) {
               Text(chat.title.ifBlank { "New chat" }, style = MaterialTheme.typography.titleSmall, maxLines = 1)
-              val mem = app.db.memoryBytes(chat.id)
+              val mem = memory[chat.id] ?: 0L
               Text("${Catalog.byId(chat.modelId)?.title ?: chat.modelId} · ${chat.nPast} of ${ctxLabel(chat.nCtx)} tokens" +
                      (if (mem > 0) " · memory file ${mem / 1_000_000} MB" else "") +
                      " · " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(chat.updated)),
@@ -96,7 +109,7 @@ fun ChatListScreen(app: BonsaiApp, openChat: (Long) -> Unit, openModels: () -> U
     }
   }
 
-  if (newChat) NewChatDialog(app, downloaded.map { it.id }, settings.lastModel, settings.kv, onDismiss = { newChat = false }) { id ->
+  if (newChat) NewChatDialog(app, downloaded.map { it.id }, settings.lastModel, onDismiss = { newChat = false }) { id ->
     newChat = false
     openChat(id)
   }
@@ -119,11 +132,20 @@ fun deleteChat(app: BonsaiApp, chatId: Long) {
   app.engine.deleteChat(chatId)
 }
 
-/** Model picker for a new chat (owner's answer 17): the default is the last model used. */
+/** A new chat with [model], the KV cache and system prompt Settings name for new chats. */
+fun startChat(app: BonsaiApp, model: String): Long {
+  app.settings.update { it.copy(lastModel = model) }
+  val s = app.settings.state.value
+  return app.db.newChat(model, s.kv, s.systemPrompt)
+}
+
+/**
+ * Model picker for a new chat when more than one model is on the phone (owner's answers 17 and
+ * 10A): the default is the last model used. The KV cache comes from Settings (since 0.4.0).
+ */
 @Composable
-fun NewChatDialog(app: BonsaiApp, ids: List<String>, last: String, defaultKv: KvChoice, onDismiss: () -> Unit, onCreated: (Long) -> Unit) {
+fun NewChatDialog(app: BonsaiApp, ids: List<String>, last: String, onDismiss: () -> Unit, onCreated: (Long) -> Unit) {
   var model by remember { mutableStateOf(if (last in ids) last else ids.lastOrNull() ?: "") }
-  var kv by remember { mutableStateOf(defaultKv) }
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text("New chat") },
@@ -134,21 +156,11 @@ fun NewChatDialog(app: BonsaiApp, ids: List<String>, last: String, defaultKv: Kv
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           for (id in ids) FilterChip(selected = model == id, onClick = { model = id }, label = { Text(Catalog.byId(id)?.title ?: id) })
         }
-        Text("Memory of the chat (KV cache)", style = MaterialTheme.typography.labelLarge)
-        for (k in KvChoice.entries) Row {
-          FilterChip(selected = kv == k, onClick = { kv = k }, label = { Text(k.label) })
-        }
-        Text(kv.note, style = MaterialTheme.typography.bodySmall)
-        Text("Chats start at 8K tokens and grow to 32K and 100K when they need to, if the phone has the memory.",
-             style = MaterialTheme.typography.bodySmall)
+        Text("Chats start at 8K tokens and grow to 32K and 100K when they need to, if the phone has the memory. " +
+             "The chat's memory (KV cache) is set in Settings.", style = MaterialTheme.typography.bodySmall)
       }
     },
-    confirmButton = {
-      TextButton(enabled = model.isNotEmpty(), onClick = {
-        app.settings.update { it.copy(lastModel = model) }
-        onCreated(app.db.newChat(model, kv, app.settings.state.value.systemPrompt))
-      }) { Text("Start") }
-    },
+    confirmButton = { TextButton(enabled = model.isNotEmpty(), onClick = { onCreated(startChat(app, model)) }) { Text("Start") } },
     dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
   )
 }

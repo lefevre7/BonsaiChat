@@ -99,7 +99,9 @@ object TestData {
     onBusy: (Boolean, String) -> Unit = { _, _ -> },
     /** Memory Android reports, asked at each decision (a test can change it between turns). */
     memory: () -> Long = { availableMb },
+    /** Runs the work at once by default; a test can queue it to see what waits. */
+    worker: Executor = sameThread,
   ) = EngineManager(app, app.db, models, app.settings, onBusy = onBusy, isAppVisible = { app.visible },
-                    onAnswerReady = { ChatService.answerReady(app, it) }, newEngine = { engine }, worker = sameThread,
+                    onAnswerReady = { ChatService.answerReady(app, it) }, newEngine = { engine }, worker = worker,
                     availableMb = memory, appMemoryMb = { 1234 }, threads = 4)
 }

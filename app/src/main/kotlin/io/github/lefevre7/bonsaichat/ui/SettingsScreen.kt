@@ -54,6 +54,7 @@ import io.github.lefevre7.bonsaichat.data.AppSettings
 import io.github.lefevre7.bonsaichat.data.Chat
 import io.github.lefevre7.bonsaichat.data.KvChoice
 import io.github.lefevre7.bonsaichat.data.SpeedMode
+import io.github.lefevre7.bonsaichat.data.MemoryFiles
 import io.github.lefevre7.bonsaichat.engine.SamplerSettings
 import io.github.lefevre7.bonsaichat.util.BigCores
 import io.github.lefevre7.bonsaichat.util.MemoryInfo
@@ -63,8 +64,9 @@ import kotlinx.coroutines.withContext
 
 /**
  * What Settings reads from storage and the system: the chats with memory files, free storage,
- * and the phone's cores and memory. Read once per visit (and after a chat is deleted) on a
- * background thread, so none of it holds up the screen.
+ * and the phone's cores and memory. Read on a background thread when Settings opens and again
+ * whenever the chats change (a turn saved, a chat or a memory file deleted), so none of it holds
+ * up the screen.
  */
 internal data class SettingsFacts(
   val chats: List<Pair<Chat, Long>>,  // chats with a memory file, and its size in bytes
@@ -76,8 +78,8 @@ internal data class SettingsFacts(
 )
 
 internal fun settingsFacts(app: BonsaiApp) = SettingsFacts(
-  chats = app.db.chats().map { it to app.db.memoryBytes(it.id) }.filter { it.second > 0 },
-  memoryBytes = app.db.totalMemoryBytes(),
+  chats = app.db.chats().map { it to app.db.memory.bytes(it.id) }.filter { it.second > 0 },
+  memoryBytes = app.db.memory.totalBytes(),
   freeMb = MemoryInfo.freeStorageMb(app),
   cores = BigCores.count,
   totalMemMb = MemoryInfo.totalMb(app),
@@ -186,6 +188,13 @@ fun SettingsScreen(app: BonsaiApp, openLicenses: () -> Unit = {}, back: () -> Un
       item {
         Text(if (f == null) "Chat memory files: … Free storage: …" else "Chat memory files: ${f.memoryBytes / 1_000_000} MB in all. Free storage: ${f.freeMb} MB.")
       }
+      item {
+        Text("Only the ${MemoryFiles.KEEP_CHATS} most recently used chats keep a memory file, so they " +
+             "continue at once: about 20 MB each with the 2B and 53 MB with the 4B, however short the chat. The chat " +
+             "written last also keeps a copy from before its last question, for editing it. Other chats are re-read " +
+             "when you continue them.",
+             style = MaterialTheme.typography.bodySmall)
+      }
       if (f != null && f.freeMb < 1000) item {
         Text("Storage is low. Delete some chats below to free space.", color = MaterialTheme.colorScheme.error)
       }
@@ -261,11 +270,15 @@ internal fun parseNumber(text: String): Float? = text.trim().replace(',', '.').t
 private fun FloatRow(label: String, set: String, value: Float, min: Float, max: Float, saved: SavedToast, whole: Boolean = false,
                      onChange: (Float) -> Unit) {
   val name = "${label.removeSuffix(" (tokens)")} ($set)"  // "Penalty window (thinking on)", not "… (tokens) (thinking on)"
-  // The box keeps what's being typed and shows the saved value again only when it isn't focused
-  // (the slider moved, or Reset). Rewriting it while typing turned "0." into "0.00".
+  // The box keeps what's being typed ("0." stays "0.", not "0.00"; "5" in a box that stops at 1
+  // stays "5") and shows the saved value again when it isn't focused, or when the value changed
+  // to something other than what's typed: Reset or the slider while the box still has focus
+  // (0.3.1 kept showing the old number then, found in the 0.4.0 live test).
   var text by remember { mutableStateOf(numberText(value, whole)) }
   var focused by remember { mutableStateOf(false) }
-  LaunchedEffect(value, focused) { if (!focused) text = numberText(value, whole) }
+  LaunchedEffect(value, focused) {
+    if (!focused || parseNumber(text)?.coerceIn(min, max) != value) text = numberText(value, whole)
+  }
   Row(verticalAlignment = Alignment.CenterVertically) {
     Column(Modifier.weight(1f)) {
       Text(label, style = MaterialTheme.typography.bodySmall)
@@ -275,7 +288,7 @@ private fun FloatRow(label: String, set: String, value: Float, min: Float, max: 
     OutlinedTextField(value = text, onValueChange = {
       text = it
       val f = parseNumber(it)
-      if (f == null) saved.cancel()  // not a number yet: nothing new is saved, so no toast
+      if (f == null) saved.cancel(name)  // not a number yet: nothing new is saved, so no toast
       else {
         onChange(f.coerceIn(min, max))
         saved.afterTyping(name)

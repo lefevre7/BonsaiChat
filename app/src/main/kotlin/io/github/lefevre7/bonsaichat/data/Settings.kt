@@ -58,13 +58,18 @@ class SettingsStore(context: Context) {
   /**
    * The saved system prompt. One still equal to the old default ("You are a helpful assistant.",
    * saved by any settings change before 0.3.1) becomes the new default; a prompt someone wrote,
-   * blank included, stays (owner's answer 2A, 2026-12-30).
+   * blank included, stays (owner's answer 2A, 2026-12-30). This happens once: someone who types
+   * the old default in later keeps it.
    */
   private fun systemPrompt(): String {
     val saved = prefs.getString("system_prompt", ChatFormat.DEFAULT_SYSTEM)!!
-    if (saved != ChatFormat.OLD_DEFAULT_SYSTEM) return saved
-    prefs.edit { putString("system_prompt", ChatFormat.DEFAULT_SYSTEM) }
-    return ChatFormat.DEFAULT_SYSTEM
+    if (prefs.getBoolean(PROMPT_MOVED, false)) return saved
+    val prompt = if (saved == ChatFormat.OLD_DEFAULT_SYSTEM) ChatFormat.DEFAULT_SYSTEM else saved
+    prefs.edit {
+      if (prompt != saved) putString("system_prompt", prompt)
+      putBoolean(PROMPT_MOVED, true)
+    }
+    return prompt
   }
 
   private fun read() = AppSettings(
@@ -100,5 +105,10 @@ class SettingsStore(context: Context) {
       }
     }
     _state.value = s
+  }
+
+  private companion object {
+    /** Set once the old default system prompt has been moved to 0.3.1's new one (a one-time step since 0.4.0). */
+    const val PROMPT_MOVED = "system_prompt_moved_031"
   }
 }

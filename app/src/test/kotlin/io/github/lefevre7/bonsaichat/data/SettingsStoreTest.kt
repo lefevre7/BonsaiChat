@@ -56,17 +56,27 @@ class SettingsStoreTest {
   }
 
   @Test
-  fun `the new default system prompt, and the old saved default moving to it`() {
+  fun `the new default system prompt, and the old saved default moving to it once`() {
     // 0.3.1 (owner's answers 1A, 2A): the old default saved by any earlier settings change becomes the new one.
-    assertEquals(ChatFormat.DEFAULT_SYSTEM, SettingsStore(app).state.value.systemPrompt)
     assertEquals("You are Bonsai, a 1 bit derivative of Qwen3.5, developed by PrismML, and a helpful assistant.", ChatFormat.DEFAULT_SYSTEM)
     val prefs = app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
-    prefs.edit().putString("system_prompt", ChatFormat.OLD_DEFAULT_SYSTEM).commit()
+    // As 0.3.0 left it (the app's own start has already moved it here, so start again).
+    prefs.edit().clear().putString("system_prompt", ChatFormat.OLD_DEFAULT_SYSTEM).commit()
     assertEquals(ChatFormat.DEFAULT_SYSTEM, SettingsStore(app).state.value.systemPrompt)
-    assertEquals(ChatFormat.DEFAULT_SYSTEM, prefs.getString("system_prompt", null))  // written back once
-    prefs.edit().putString("system_prompt", "Answer in French.").commit()
-    assertEquals("Answer in French.", SettingsStore(app).state.value.systemPrompt)  // one the user wrote stays
-    prefs.edit().putString("system_prompt", "").commit()
-    assertEquals("", SettingsStore(app).state.value.systemPrompt)  // so does none at all
+    assertEquals(ChatFormat.DEFAULT_SYSTEM, prefs.getString("system_prompt", null))  // written back
+    // Only once (0.4.0): someone who types the old default in later keeps it.
+    prefs.edit().putString("system_prompt", ChatFormat.OLD_DEFAULT_SYSTEM).commit()
+    assertEquals(ChatFormat.OLD_DEFAULT_SYSTEM, SettingsStore(app).state.value.systemPrompt)
+  }
+
+  @Test
+  fun `a fresh install gets the new default, and a prompt someone wrote stays`() {
+    assertEquals(ChatFormat.DEFAULT_SYSTEM, SettingsStore(app).state.value.systemPrompt)
+    val prefs = app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+    for (written in listOf("Answer in French.", "")) {  // a blank prompt is one too
+      prefs.edit().clear().putString("system_prompt", written).commit()
+      assertEquals(written, SettingsStore(app).state.value.systemPrompt)
+      assertEquals(written, prefs.getString("system_prompt", null))
+    }
   }
 }

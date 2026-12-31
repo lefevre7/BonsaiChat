@@ -2,6 +2,50 @@
 
 Every change bumps the version (`AGENTS.md`): **major** when it breaks what people have or removes a feature, **minor** for a new feature or a change people will notice, **patch** for fixes, tests, docs and internal changes. `versionCode` goes up by 1 each time.
 
+## 0.4.0 (versionCode 7), 2026-12-30: minor
+
+The owner's next four requests (`docs/PLAN.md` decision 39), then the fixes from two reviews.
+- **Smaller storage: memory files for the 3 most recently used chats only.** A chat's memory file is about 20 MB with the 2B (53 MB with the 4B) however short the chat. 19.27 MiB of it is the linear-attention layers' fixed state (32-bit floats), and each token adds only 3,456 bytes. gzip or zstd would save just 6%.
+  - After each turn, chats beyond the 3 most recently used lose their memory file; they're re-read when continued (a 400-word chat in about 7 s on the S21 FE with the 2B).
+  - The copy kept for editing the last question (`<id>.prev`, 0.3.1) stays only for the chat written last: it goes when another chat writes an answer. In 0.3.1 every chat with two or more questions kept one, so each took about 40 MB with the 2B; now only the last chat written takes 40 MB, and at most 2 others take 20 MB each.
+  - Existing files follow the rules from the next answer on. Settings explains the rule.
+- **The chat can be scrolled while an answer is written.** It follows the answer to its very end while you're at the bottom, and dragging the list stops that. A ↓ button goes back down and follows again, and so does sending a question or an edit (decision 39.8). A chat opens at its bottom. 0.3.1 jumped to the top of the last message about 12 times a second, so a long answer couldn't be scrolled down.
+- **New chat asks only for the model.** The KV cache comes from Settings. With one model downloaded, New chat starts the chat at once.
+- **"Saved" toasts name every change:** a change made while another setting's toast still waits names both, such as "Temperature (thinking off) and Top-p (thinking off) saved" (decision 39.9). Before, the first change went unannounced.
+- **The "Waiting" line says what applies:** "Waiting: another chat is writing." only when a question of this chat waits; otherwise "Another chat is writing; a question sent here waits for it." (decision 39.10).
+- **Not in this release:** the owner's training-free loop (`lef7/Ternary-Bonsai-2-{2B,4B}-Looped`) waits until PrismML's llama.cpp pull request #509 is merged, and an edit doesn't shrink a chat that grew to 32K or 100K (both to-dos in `AGENTS.md`).
+- **Internal:** the memory-file rules moved out of `EngineManager` and `Db` into `data/MemoryFiles.kt`, with plain JVM tests (decision 39.12). It reads 0.3.1's `.prev.json` files as they are.
+
+**Fixes from review 1** (each with a test that fails without it):
+- Editing a question that never got an answer (stopped, failed, too long) re-read the whole chat. That question was never in the memory, so the memory now stays as it is.
+- An edit sent while a question of the same chat waited in line deleted that question and its answer. Edit is now off while a chat has a question running or waiting, and the edit dialog checks again.
+- Deleting a chat while it wrote still saved it and dropped another chat's memory file. A chat being deleted now saves nothing, and its waiting questions don't start.
+- A turn that failed or was stopped after re-reading a chat skipped the three-chat rule, leaving a fourth file. The rule now runs after every turn.
+- The 0.3.1 system prompt change ran at every start, so someone who typed the old default back in lost it. It now runs once.
+- Summarizing a chat that 0.3.0 had continued kept the old default prompt in front; it now moves to the new one, as 0.3.1 does for other chats.
+- Another chat's answer moved this chat's list, and an empty chat hid its hint while another chat wrote.
+- Clearing one number box in Settings dropped another setting's "saved" toast still waiting.
+- Editing a message too big to load put the placeholder text in the composer; it's empty now.
+- Sharing to the app now uses the same new-chat step as New chat, and the chat list reads memory file sizes off the main thread.
+
+**Fixes from review 2** (each with a test that fails without it):
+- Deleting a chat while its model loaded, or just before its read began, didn't stop it: Stop had nothing to stop yet, and the turn's start forgot it. The whole answer was written while other chats waited, and a summary made a "Continued" chat from the deleted one. Such a chat now stops as soon as the model is loaded.
+- A chat deleted while it wrote stayed listed, and could be opened, until every question queued ahead of the delete was answered. It now goes as soon as its own turn ends.
+- The chat written last lost its kept copy when another chat's turn wrote nothing (stopped while reading, too long, or failed), so editing its last question re-read the chat. Now only another chat's answer replaces it.
+- A turn that failed after taking its snapshot left the snapshot (about 20 MB with the 2B) until that chat's next turn or the next start. It's deleted now.
+- The chat list and Settings could show a chat's memory 20 MB too big after the three-chat rule deleted its kept copy; they now update when any memory file goes.
+
+**Fixes from the live test on the emulator:**
+- Reset in Settings left the number box being typed in showing the old number (0.3.1): Top-p still read 0.94 after Reset had saved 0.95. A box now shows a value that changed under it.
+- The keyboard, or a composer that grew (starting an edit), hid the end of the last answer. While the chat follows, it now stays at its bottom.
+
+**Tests:**
+- JVM: 306 tests (1 skipped, opt-in), 0 failures. Coverage 92.3% of lines (1,929 of 2,091) and 76.1% of branches (1,337 of 1,758).
+- Device (4GB_Ram emulator): 10 instrumented tests, 0 failures, plus the opt-in engine test with the 2B. Merged coverage 92.6% of lines (1,937 of 2,091) and 76.7% of branches (1,349 of 1,758). Both minimums raised to 92% and 76%.
+- Mac: the engine check passes, with a new check that a memory file saved at 8K loads into 32K.
+- Live on the emulator with the 2B: New chat with one model, following and scrolling while writing, the ↓ button, jumping down on send, turning the phone, the three-chat rule (files listed after each answer), re-reading an older chat, editing the last question with no re-read, the combined toast, the Waiting line, and deleting a chat while it writes.
+- New tests for the three-chat rule, the kept copy, following the answer (on send, after a turn of the phone, only this chat's answer), the ↓ button, New chat, pending work, deleting mid-answer, the drafts while editing, and each review fix. The startup cleanup no longer races tests that make files.
+
 ## 0.3.1 (versionCode 6), 2026-12-30: patch (the owner's choice)
 
 The owner's four requests, with the answers to 17 questions (`docs/PLAN.md` decision 38).
@@ -11,7 +55,7 @@ The owner's four requests, with the answers to 17 questions (`docs/PLAN.md` deci
   - The summary step, and the "Continued" chats it starts from a chat on the old default, use the new one.
 - **Settings opens faster:** on the emulator, the slowest frame after the tap went from 134–277 ms (0.3.0) to 50 ms.
   - Only the part of Settings on screen is built.
-  - The storage and phone numbers are read once per visit on a background thread ("…" until then). 0.3.0 asked Android for the free storage on the main thread at every redraw, and every key typed in the system prompt redrew.
+  - The storage and phone numbers are read on a background thread when Settings opens and when the chats change ("…" until then). 0.3.0 asked Android for the free storage on the main thread at every redraw, and every key typed in the system prompt redrew.
   - logcat (tag BonsaiChat) says how long the first frame took, to check on a phone.
 - **"Saved" toasts:** each finished change says so, naming the setting, such as "Temperature (thinking off) saved".
   - Buttons, the switch and Reset say it at once, and sliders when let go.

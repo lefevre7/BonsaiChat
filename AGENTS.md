@@ -4,11 +4,20 @@ An Android app for chatting with PrismML's Ternary Bonsai 2 (2B or 4B) on the ph
 
 **Read first:**
 - `docs/DESIGN.md`: how the app is built and why;
-- `docs/PLAN.md`: the owner's 35 decisions, the model files, the memory estimates and the test plans;
+- `docs/PLAN.md`: the owner's decisions (1–39), the model files, the memory estimates and the test plans;
 - `docs/APP.md`: what the current version does;
 - `CHANGELOG.md`: every version.
 
-**Status (2026-12-30):** Bonsai Chat 0.3.1 (versionCode 6): the new default system prompt, faster Settings with "saved" toasts, and Copy and Edit for the user's messages (`docs/PLAN.md` decision 38). Before it, 0.3.0: the 0.1.1 review's fixes (decision 36). It is checked on the Mac (engine), on the JVM, with lint, and on the 4GB_Ram emulator (instrumented tests plus the opt-in engine test). It has not been tried on the owner's phone yet.
+**Status (2026-12-31):** Bonsai Chat 0.4.0 (versionCode 7): memory files for the 3 most recently used chats only (rules in `data/MemoryFiles.kt`), the chat following the answer as it's written (with a ↓ button), and New chat asking only for the model (`docs/PLAN.md` decision 39), plus two reviews' fixes. Before it, 0.3.1 (decision 38) and 0.3.0 (decision 36). It is checked on the Mac (engine), on the JVM, with lint, and on the 4GB_Ram emulator (instrumented tests plus the opt-in engine test). It has not been tried on the owner's phone yet.
+
+## To do
+
+- **The training-free loop** (owner, 2026-12-30; decision 39.1): add it a few weeks after PrismML's llama.cpp pull request #509 ("fixed-pass looping for qwen35", open since 2026-12-03) is merged into the fork, so the app's engine can take it from there instead of carrying its own C++.
+  - What it is: the owner's `lef7/Ternary-Bonsai-2-2B-Looped` and `-4B-Looped` on Hugging Face (MLX, no weights): layers 4–15 (2B) or 4–19 (4B) run a second time, keeping a quarter of the change (`h = h + 0.25 × (band(h) − h)`), each pass with its own memory. The loop study's notes are in `~/AndroidStudioProjects/gemma-lab/bonsai2/docs/LOOP_RESULTS.md`.
+  - Its measured gain is small: on the 114 app checks the 2B scored 97 against 94 plain and the 4B 101 against 103; the four public benchmarks gave +0.75 for the 2B (p = 0.53) and +1.4 overall for the 4B (p = 0.017).
+  - Its cost (estimates): 1.5× the layer work per token (the 2B writing about 21 instead of 31 tokens a second on the S21 FE), and 50% more KV cache and linear-attention state, so memory files about 30 MB instead of 20.
+  - Before building it, ask the owner again: on or off by default, per chat or for all; built in or downloaded with the model; checking it against the MLX version on the Mac.
+- **An edit that shrinks the chat** (owner, 2026-12-31; decision 39.11): editing away a long question that grew a chat to 32K or 100K leaves it at that size. With the 2B and a 4-bit cache, 100K is 3,456 × 100,000 = 345.6 MB of cache at every load of that chat, which can fail on a phone with less free memory. To build it: when the kept memory (`.prev`) is restored, use the smallest size that fits it. First add a check to `native/engine_test.cpp` that a memory file saved at 32K loads into 8K (only 8K into 32K is checked today), then ask the owner.
 
 ## Every change (each PR, or each commit to main)
 
@@ -106,6 +115,7 @@ Use Android Studio's Java for every Gradle command:
 - `LICENSE`: Apache License 2.0. `README.md` says how others build the app, and notes llama.cpp's MIT license and the models' own license.
 - `app/`: the Android app (Kotlin, Compose, Android's own SQLite).
   - The engine is used from one thread in `engine/EngineManager.kt`, through the `engine/Llm.kt` interface.
+  - The chats' memory files and their rules (what's kept for editing, what an edit restores, which 3 chats keep a file) are in `data/MemoryFiles.kt`, tested on the plain JVM by `MemoryFilesTest`.
   - The chat format is in `engine/ChatFormat.kt`.
 - `native/`: the engine (`engine.cpp`, over llama.cpp and libmtmd), its JNI bridge (`jni.cpp`) and its Mac check (`engine_test.cpp`).
 - `tools/`:

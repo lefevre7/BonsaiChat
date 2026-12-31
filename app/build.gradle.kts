@@ -18,8 +18,8 @@ android {
         minSdk = 31
         targetSdk = 36
         // Bump both at every change (AGENTS.md): versionCode by 1, versionName by semver.
-        versionCode = 6
-        versionName = "0.3.1"
+        versionCode = 7
+        versionName = "0.4.0"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // The on-device engine test needs the 2B on the phone and a few minutes: it runs only when asked for,
@@ -231,8 +231,8 @@ tasks.register<JacocoCoverageVerification>("jvmCoverageVerification") {
     dependsOn(jvmCoverageReport)
     // Measured 2026-12-29: 0.1.1 had 88.9% of lines (1,351 of 1,519) and 66.3% of branches (860 of 1,298);
     // 0.2.0 has 89.4% (1,419 of 1,587) and 66.5% (889 of 1,336); 0.3.0 has 90.3% (1,625 of 1,799) and 71.6% (1,129 of 1,577);
-    // 0.3.1 has 91.4% (1,848 of 2,023) and 73.7% (1,208 of 1,639).
-    minimums(::jvmCoverageData, line = "0.91", branch = "0.73")
+    // 0.3.1 has 91.4% (1,848 of 2,023) and 73.7% (1,208 of 1,639); 0.4.0 has 92.3% (1,929 of 2,091) and 76.1% (1,337 of 1,758).
+    minimums(::jvmCoverageData, line = "0.92", branch = "0.76")
 }
 
 val mergedDebugCoverageReport = tasks.register<JacocoReport>("mergedDebugCoverageReport") {
@@ -247,5 +247,6 @@ tasks.register<JacocoCoverageVerification>("mergedDebugCoverageVerification") {
     // Measured 2026-12-29 (0.1.1), without the opt-in engine test: 89.4% of lines (1,358 of 1,519),
     // 67.0% of branches (870 of 1,298); with it: 91.9% and 67.6%. 0.2.0: 89.9% (1,426 of 1,587), 67.4% (900 of 1,336).
     // 0.3.0: 90.8% (1,633 of 1,799), 72.4% (1,141 of 1,577). 0.3.1: 91.7% (1,856 of 2,023), 74.4% (1,220 of 1,639).
-    minimums(::mergedCoverageData, line = "0.91", branch = "0.74")
+    // 0.4.0: 92.6% (1,937 of 2,091), 76.7% (1,349 of 1,758).
+    minimums(::mergedCoverageData, line = "0.92", branch = "0.76")
 }

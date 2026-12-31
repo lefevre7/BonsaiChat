@@ -18,7 +18,7 @@ object Cleanup {
    */
   fun leftovers(db: Db, filesDir: File, cacheDir: File, now: Long = System.currentTimeMillis()): Int {
     var n = 0
-    db.chatsDir().listFiles()?.filter { it.name.endsWith(".snap") }?.forEach { if (it.delete()) n++ }
+    db.memory.dir().listFiles()?.filter { it.name.endsWith(".snap") }?.forEach { if (it.delete()) n++ }
     val used = db.allImagePaths()
     File(filesDir, "images").listFiles()?.forEach {
       if (it.path !in used && now - it.lastModified() > GRACE_MS && it.delete()) n++

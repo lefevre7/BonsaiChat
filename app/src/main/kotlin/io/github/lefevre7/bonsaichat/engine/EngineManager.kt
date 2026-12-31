@@ -17,6 +17,7 @@ import io.github.lefevre7.bonsaichat.util.Media
 import io.github.lefevre7.bonsaichat.util.MemoryInfo
 import io.github.lefevre7.bonsaichat.util.TextFile
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -102,6 +103,10 @@ class EngineManager(
   private var loadedKvK = ""
   private var loadedKvV = ""
   private val queued = AtomicInteger(0)
+  /** Work running or waiting, per chat (guarded by itself). */
+  private val pending = HashMap<Long, Int>()
+  /** Chats being deleted: their turns save nothing, and waiting ones don't start. */
+  private val deleting: MutableSet<Long> = ConcurrentHashMap.newKeySet()
 
   private val _status = MutableStateFlow("")
   val status: StateFlow<String> = _status
@@ -121,6 +126,13 @@ class EngineManager(
   /** Work is running or waiting (the background service stays while it is). */
   val busy: Boolean get() = queued.get() > 0
 
+  private val _pendingChats = MutableStateFlow<Set<Long>>(emptySet())
+  /**
+   * Chats with a turn, an edit or a summary running or waiting in line. Their questions can't be
+   * edited until it's done: an edit sent behind a waiting question would delete that question.
+   */
+  val pendingChats: StateFlow<Set<Long>> = _pendingChats
+
   /** Stops the reading or writing in progress; ignored while a turn is being saved. */
   fun stop() {
     engine?.cancel()
@@ -128,6 +140,7 @@ class EngineManager(
 
   private fun submit(title: String, chatId: Long, block: () -> Unit) {
     queued.incrementAndGet()
+    countPending(chatId, +1)
     onBusy(true, title)
     worker.execute {
       _busyChat.value = chatId
@@ -147,16 +160,36 @@ class EngineManager(
         _status.value = ""
         _live.value = null
         _busyChat.value = -1L
+        // After busyChat is cleared, so a deleteChat that saw this job running always finds it here.
+        if (chatId > 0 && chatId in deleting) finishDeleting(chatId)
+        countPending(chatId, -1)
         if (queued.decrementAndGet() == 0) onBusy(false, "")
       }
     }
   }
 
-  /** From here on Stop works; a Stop pressed for an earlier turn is forgotten. */
+  /** Deletes a chat whose deletion waited for its work (owner's answer 8A): at once, not behind other chats' work. */
+  private fun finishDeleting(chatId: Long) {
+    if (loadedChat == chatId) loadedChat = -1L
+    runCatching { db.deleteChat(chatId) }
+    deleting -= chatId
+  }
+
+  private fun countPending(chatId: Long, by: Int) = synchronized(pending) {
+    val n = (pending[chatId] ?: 0) + by
+    if (n > 0) pending[chatId] = n else pending.remove(chatId)
+    _pendingChats.value = pending.keys.toSet()
+  }
+
+  /**
+   * From here on Stop works; a Stop pressed for an earlier turn is forgotten. A chat deleted
+   * before this point (while the model loaded, when Stop had nothing to stop) is stopped now.
+   */
   private fun stoppablePhase(e: Llm) {
     e.resetCancel()
     e.setCancellable(true)
     _stoppable.value = true
+    if (_busyChat.value in deleting) e.cancel()
   }
 
   /** Saving a turn: a Stop now is ignored, so the saved memory holds the whole answer. */
@@ -232,7 +265,7 @@ class EngineManager(
       loadedChat = chat.id
       loadedKvK = chat.kvK
       loadedKvV = chat.kvV
-      val state = db.stateFile(chat.id)
+      val state = db.memory.state(chat.id)
       val restored = state.exists() && e.loadState(state.path)
       if (restored && chat.nPast > 0) e.nTokens = chat.nPast  // cells in use, recorded after each turn
       if (!restored) reread(e, chat, s, newMessage)
@@ -263,7 +296,7 @@ class EngineManager(
         error("couldn't re-read the chat: ${e.error}")
       }
     }
-    e.saveState(db.stateFile(chat.id).path)
+    e.saveState(db.memory.state(chat.id).path)
   }
 
   private fun ensureReader(e: Llm, chat: Chat, tokens: Int) {
@@ -308,10 +341,26 @@ class EngineManager(
   // --------------------------------------------------------------------- turns
 
   fun send(chatId: Long, text: String, imageFiles: List<File>, files: List<TextFile>, fineDetail: Boolean) =
-    submit("Writing an answer", chatId) { turn(chatId, text, imageFiles, files, fineDetail) }
+    submit("Writing an answer", chatId) { tidyAfter(chatId) { turn(chatId, text, imageFiles, files, fineDetail) } }
 
-  private fun turn(chatId: Long, text: String, imageFiles: List<File>, files: List<TextFile>, fineDetail: Boolean) {
-    var chat = db.chat(chatId) ?: return
+  /**
+   * Runs a turn, then keeps memory files for the few most recent chats only (`MemoryFiles.tidy`),
+   * whether the turn saved, stopped or failed: a re-read writes a memory file too. The snapshot
+   * taken before answering never outlives the turn, even when it fails.
+   */
+  private inline fun tidyAfter(chatId: Long, turn: () -> Boolean) {
+    var wrote = false
+    try {
+      wrote = turn()
+    } finally {
+      db.memory.snapshot(chatId).delete()
+      if (chatId !in deleting && db.chat(chatId) != null) runCatching { db.memory.tidy(chatId, wrote) }
+    }
+  }
+
+  /** One question and its answer. True when the answer was written to the chat (saved or not). */
+  private fun turn(chatId: Long, text: String, imageFiles: List<File>, files: List<TextFile>, fineDetail: Boolean): Boolean {
+    var chat = (if (chatId in deleting) null else db.chat(chatId)) ?: return false
     val s = settings.state.value
     val firstMessage = !db.hasUserMessages(chatId)
     val messageId = db.addMessage(Message(0, chatId, "user", text, images = imageFiles.map { it.path }, files = files))
@@ -331,12 +380,12 @@ class EngineManager(
     if (need > MemoryPlan.sizes.last()) {
       db.addMessage(Message(0, chatId, "note", "This message is too long for any chat: about $need tokens, and a chat holds at most " +
         "100K. Shorten it or attach a smaller file."))
-      return
+      return false
     }
     if (e.nTokens + need > e.nCtx) {
       chat = grow(e, chat, need) ?: run {
         full(chatId, chat.nCtx)
-        return
+        return false
       }
     }
     if (useImages) ensureReader(e, chat, imageTokens)
@@ -347,16 +396,16 @@ class EngineManager(
     if (!okRead) {
       val why = e.error
       // The memory may hold part of the turn: go back to the last saved state.
-      val state = db.stateFile(chatId)
+      val state = db.memory.state(chatId)
       if (state.exists() && e.loadState(state.path)) e.nTokens = db.chat(chatId)?.nPast ?: e.nTokens
       else {
         e.clear()
         loadedChat = -1L  // the next turn re-reads the chat from its messages
       }
       db.addMessage(Message(0, chatId, "note", if (why == "stopped") "Stopped while reading." else "Couldn't read that: $why"))
-      return
+      return false
     }
-    val snap = db.snapFile(chatId)
+    val snap = db.memory.snapshot(chatId)
     val tokensAtSnap = e.nTokens
     if (!e.saveState(snap.path)) error("couldn't save the chat's memory before answering: ${e.error}")
     val prefixOk = e.evalText(ChatFormat.answerPrefix(think))
@@ -405,22 +454,22 @@ class EngineManager(
       }
     }
     val (thinking, answer) = ChatFormat.split(raw.toString(), think)
-    if (db.chat(chatId) == null) {  // deleted while it was writing: nothing to save
+    if (chatId in deleting || db.chat(chatId) == null) {  // deleted while it was writing: nothing to save
       db.deleteChat(chatId)
       loadedChat = -1L
-      return
+      return false
     }
 
     // History form: restore the snapshot, append the plain answer, save the chat's memory.
     savingPhase(e)
     _status.value = "Saving the chat…"
-    keepPrevMemory(chatId, messageId, tokensBefore)
+    db.memory.keepBefore(chatId, messageId, tokensBefore)
     val saved = e.loadState(snap.path) && run { e.nTokens = tokensAtSnap; true } &&
-      e.evalText(ChatFormat.historyTurn(answer)) && e.saveState(db.stateFile(chatId).path)
+      e.evalText(ChatFormat.historyTurn(answer)) && e.saveState(db.memory.state(chatId).path)
     val saveError = if (saved) "" else e.error
     snap.delete()
     if (!saved) {
-      db.stateFile(chatId).delete()  // the next turn re-reads the chat instead of using a broken memory
+      db.memory.state(chatId).delete()  // the next turn re-reads the chat instead of using a broken memory
       loadedChat = -1L
     }
 
@@ -440,54 +489,29 @@ class EngineManager(
     if (writeError.isNotEmpty()) db.addMessage(Message(0, chatId, "note", "The answer stopped early: $writeError"))
     if (!saved) db.addMessage(Message(0, chatId, "note", "Couldn't save the chat's memory ($saveError); it will be re-read next time."))
     if (!isAppVisible()) onAnswerReady(db.chat(chatId)?.title ?: "")
-  }
-
-  /**
-   * The chat's memory file becomes the memory from before [messageId], just before the turn saves
-   * a new one (owner's answer 12B): editing the last question then needs no re-read. It costs
-   * storage, not time (a rename). With no memory file and an empty memory, the memory before the
-   * question was empty, and that's recorded without a file.
-   */
-  private fun keepPrevMemory(chatId: Long, messageId: Long, nPast: Int) {
-    val state = db.stateFile(chatId)
-    when {
-      state.exists() -> {
-        db.prevFile(chatId).delete()
-        state.renameTo(db.prevFile(chatId))
-        db.savePrevMemory(chatId, Db.PrevMemory(messageId, nPast))
-      }
-      nPast == 0 -> {
-        db.prevFile(chatId).delete()
-        db.savePrevMemory(chatId, Db.PrevMemory(messageId, 0))
-      }
-      else -> db.deletePrevMemory(chatId)
-    }
+    return true
   }
 
   /**
    * Sends an edited question in place of [editId] (owner's answers 12B–14A): it and every
    * message after it are deleted, and the model answers again. The memory goes back to before
    * that question: at once when it's the last question (the kept memory), otherwise by
-   * re-reading the chat up to it. A question that's gone by now is simply sent.
+   * re-reading the chat up to it. A question that never got an answer was never in the memory,
+   * so the memory stays as it is. A question that's gone by now is simply sent.
    */
   fun editAndSend(chatId: Long, editId: Long, text: String, imageFiles: List<File>, files: List<TextFile>, fineDetail: Boolean) =
     submit("Writing an answer", chatId) {
-      rollBackTo(chatId, editId, imageFiles)
-      turn(chatId, text, imageFiles, files, fineDetail)
+      tidyAfter(chatId) {
+        rollBackTo(chatId, editId, imageFiles)
+        turn(chatId, text, imageFiles, files, fineDetail)
+      }
     }
 
   private fun rollBackTo(chatId: Long, editId: Long, keep: List<File>) {
-    val chat = db.chat(chatId) ?: return
+    val chat = (if (chatId in deleting) null else db.chat(chatId)) ?: return
     val msgs = db.messages(chatId)
     val edited = msgs.firstOrNull { it.id == editId && it.role == "user" } ?: return
-    val prev = db.prevMemory(chatId)
-    val state = db.stateFile(chatId)
-    state.delete()
-    val nPast = if (prev != null && prev.messageId == editId && (prev.nPast == 0 || db.prevFile(chatId).exists())) {
-      if (prev.nPast > 0) db.prevFile(chatId).renameTo(state)
-      prev.nPast
-    } else 0  // no memory file: the next step re-reads the chat up to the edited question
-    db.deletePrevMemory(chatId)
+    val nPast = db.memory.rollBack(chatId, editId, answeredTurns(msgs).any { it.id >= editId }, chat.nPast)
     loadedChat = -1L
     val wasFirst = msgs.firstOrNull { it.role == "user" }?.id == editId
     db.deleteMessagesFrom(chatId, editId, keep.map { it.path }.toSet())
@@ -504,7 +528,7 @@ class EngineManager(
    * keeps its end. Stop, or a summary that comes out empty, makes no new chat.
    */
   fun summarizeToNewChat(chatId: Long, onCreated: (Long) -> Unit) = submit("Summarizing the chat", chatId) {
-    val chat = db.chat(chatId) ?: return@submit
+    val chat = (if (chatId in deleting) null else db.chat(chatId)) ?: return@submit
     val s = settings.state.value
     val msgs = db.messages(chatId).filter { (it.role == "user" || it.role == "assistant") && it.text.isNotBlank() }
     if (msgs.isEmpty()) {
@@ -548,9 +572,8 @@ class EngineManager(
     if (e.stats().cancelled) throw StoppedException("Summary stopped; no new chat was made.")
     val summary = ChatFormat.split(out.toString(), false).second
     if (summary.isBlank()) error("the summary came out empty: ${e.error}")
-    // A chat on the old default (or none) continues with the new one (owner's answer 4A, 2026-12-30).
-    val base = if (chat.system.isBlank() || chat.system == ChatFormat.OLD_DEFAULT_SYSTEM) ChatFormat.DEFAULT_SYSTEM else chat.system
-    val system = base + "\n\nSummary of the user's earlier conversation with you:\n" + summary
+    if (chatId in deleting) throw StoppedException("Summary stopped; no new chat was made.")  // deleted meanwhile
+    val system = summaryBase(chat.system) + SUMMARY_HEADING + summary
     val newId = db.newChat(chat.modelId, KvChoice.of(chat.kvK, chat.kvV), system)
     db.updateChat(newId, ContentValues().apply { put("title", "Continued: " + chat.title.take(48)) })
     db.addMessage(Message(0, newId, "note", "Started from a summary of \"${chat.title}\":\n\n$summary"))
@@ -562,15 +585,15 @@ class EngineManager(
    * deleted once its turn ends; any other chat is deleted at once.
    */
   fun deleteChat(chatId: Long) {
+    deleting += chatId  // its turn saves nothing (and doesn't tidy other chats' files); waiting turns don't start
     if (_busyChat.value == chatId) {
-      stop()
-      worker.execute {
-        if (loadedChat == chatId) loadedChat = -1L
-        db.deleteChat(chatId)
-      }
+      stop()  // its job deletes it as it ends (submit); a Stop while the model loads waits for stoppablePhase
     } else {
       db.deleteChat(chatId)
-      worker.execute { if (loadedChat == chatId) loadedChat = -1L }
+      worker.execute {
+        if (loadedChat == chatId) loadedChat = -1L
+        deleting -= chatId
+      }
     }
   }
 
@@ -600,6 +623,21 @@ class EngineManager(
 
     /** How much of a chat a summary reads, in tokens: room for the prompt and a 600-token summary in 8K. */
     const val SUMMARY_TOKENS = 6000
+
+    /** What comes between a continued chat's system prompt and the summary it starts from. */
+    const val SUMMARY_HEADING = "\n\nSummary of the user's earlier conversation with you:\n"
+
+    /**
+     * The system prompt a chat continued from [system] starts with, before its summary. A chat on
+     * the old default (or none) continues with the new one (owner's answer 4A, 2026-12-30), and so
+     * does a chat continued from one in 0.3.0 or before, whose prompt starts with the old default.
+     */
+    fun summaryBase(system: String): String = when {
+      system.isBlank() || system == ChatFormat.OLD_DEFAULT_SYSTEM -> ChatFormat.DEFAULT_SYSTEM
+      system.startsWith(ChatFormat.OLD_DEFAULT_SYSTEM + SUMMARY_HEADING) ->
+        ChatFormat.DEFAULT_SYSTEM + system.removePrefix(ChatFormat.OLD_DEFAULT_SYSTEM)
+      else -> system
+    }
 
     /** A chat's title from its first question: the text, or the first file's name, or "Picture". */
     fun autoTitle(text: String, files: List<TextFile>): String = text.ifBlank { files.firstOrNull()?.name ?: "Picture" }.take(60)
